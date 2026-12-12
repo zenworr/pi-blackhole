@@ -345,6 +345,7 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
   // ── lifecycle ──────────────────────────────────────────────────────────────
 
   let lastCtx: BranchCtx | undefined;
+  let stopThreshold: (() => void) | undefined;
 
   function clearWorkers(): void {
     stopSpinner();
@@ -357,7 +358,32 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     model = ctx.model;
     lastCtx = ctx as BranchCtx;
     clearWorkers();
+    stopThreshold?.();
+    stopThreshold = undefined;
     if (!ui) return;
+    if (ctx.mode === "tui") {
+      // A custom footer can start on either side of this session_start handler.
+      // Publish once and answer later requests using this session's live model.
+      const sessionId = ctx.sessionManager.getSessionId();
+      const publish = () => {
+        const config = runtime.config;
+        const threshold =
+          config.compaction === "auto" && config.compactionEngine === "blackhole"
+            ? autoCompactThreshold(config, ctx.model)
+            : undefined;
+        pi.events.emit("pi-blackhole:threshold:changed:v1", { sessionId, threshold });
+      };
+      stopThreshold = pi.events.on("pi-blackhole:threshold:request:v1", (request) => {
+        if (
+          request &&
+          typeof request === "object" &&
+          "sessionId" in request &&
+          request.sessionId === sessionId
+        )
+          publish();
+      });
+      publish();
+    }
     recompute(ctx as BranchCtx);
     // The pipeline can launch after this module's event handlers ran (handler
     // order inside one event is not a guarantee we own), and an idle session
@@ -402,6 +428,8 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
   });
 
   pi.on("session_shutdown", () => {
+    stopThreshold?.();
+    stopThreshold = undefined;
     clearWorkers();
     if (idlePollTimer) clearInterval(idlePollTimer);
     idlePollTimer = undefined;

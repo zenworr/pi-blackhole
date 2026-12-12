@@ -1,7 +1,7 @@
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -30,6 +30,18 @@ import { createPiAgentSessionHarness } from "./fixtures/pi-agent-session.js";
 import { createExtensionApiDouble } from "./fixtures/pi-extension-api.js";
 import { Runtime } from "../src/om/runtime.js";
 import { registerCompactionTrigger } from "../src/om/compaction-trigger.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
+
+// Count attempts to pass a file to the loader, not ESM evaluations: Pi's
+// TypeScript loader reads the file again even if Node already has the module.
+vi.mock("node:url", async (importOriginal) => {
+  const url = await importOriginal<typeof import("node:url")>();
+  return { ...url, pathToFileURL: vi.fn(url.pathToFileURL) };
+});
 
 interface FakeTurnContext {
   messages: unknown[];
@@ -873,6 +885,151 @@ describe("Blackhole inline compaction adapter", () => {
     const windowsPath = String.raw`C:\Users\maple\node_modules\@earendil-works\pi-coding-agent\dist\runner.js`;
 
     expect(parseHostFramePaths(`Error\n    at run (${windowsPath}:12:34)`)).toEqual([windowsPath]);
+  });
+
+  it("reads each unchanged host source once across concurrent installations and reload", async () => {
+    const root = await mkdtemp(join(tmpdir(), "blackhole-shared-discovery-"));
+    try {
+      const { cli, frame } = await makeHostFixture(root, "host", { eligibleForCompaction: true });
+      await writeFile(cli, 'createRequire(import.meta.url)("./frame.js");');
+      await writeFile(frame, 'import{main}from"./runtime.js";');
+      await writeFile(join(dirname(frame), "runtime.js"), hostSessionSource("bundle"));
+      const options = { entrypoint: cli, stack: `Error\n    at load (${frame}:2:10)` };
+      const reads = vi.mocked(readFileSync);
+      reads.mockClear();
+      const statuses = await Promise.all(
+        Array.from({ length: 64 }, () => installHostInlineCompactionAdapter(options)),
+      );
+      expect(statuses.every(({ supported }) => supported)).toBe(true);
+      vi.resetModules();
+      const reloaded = await import("../src/om/inline-compaction.js");
+      await expect(reloaded.installHostInlineCompactionAdapter(options)).resolves.toEqual({
+        supported: true,
+      });
+      for (const path of [cli, frame, join(dirname(cli), "..", "package.json")]) {
+        const canonical = realpathSync(path);
+        expect(reads.mock.calls.filter(([file]) => file === canonical).length, path).toBe(1);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("imports each unchanged host module only once across concurrent installations and reload", async () => {
+    const root = await mkdtemp(join(tmpdir(), "blackhole-shared-imports-"));
+    try {
+      const { cli } = await makeHostFixture(root, "host", { eligibleForCompaction: true });
+      const runtime = join(dirname(cli), "runtime.js");
+      const prepare = join(dirname(cli), "core", "compaction", "index.js");
+      await writeFile(cli, 'import{main}from"./runtime.js";');
+      await writeFile(runtime, hostSessionSource("bundle"));
+      const imports = vi.mocked(pathToFileURL);
+      imports.mockClear();
+      const options = { entrypoint: cli, stack: "" };
+      const statuses = await Promise.all(
+        Array.from({ length: 64 }, () => installHostInlineCompactionAdapter(options)),
+      );
+      expect(statuses.every(({ supported }) => supported)).toBe(true);
+      vi.resetModules();
+      const reloaded = await import("../src/om/inline-compaction.js");
+      await expect(reloaded.installHostInlineCompactionAdapter(options)).resolves.toEqual({
+        supported: true,
+      });
+      for (const path of [runtime, prepare]) {
+        const canonical = realpathSync(path);
+        expect(imports.mock.calls.filter(([file]) => file === canonical).length, path).toBe(1);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers changed bootstrap source at the same path after fallback", async () => {
+    const root = await mkdtemp(join(tmpdir(), "blackhole-updated-bootstrap-"));
+    try {
+      const { cli, frame } = await makeHostFixture(root, "host", { eligibleForCompaction: true });
+      await writeFile(cli, 'createRequire(import.meta.url)("./frame.js");');
+      const options = { entrypoint: cli, stack: "" };
+      await expect(installHostInlineCompactionAdapter(options)).resolves.toEqual({
+        supported: true,
+      });
+      const runtime = join(dirname(frame), "changed-runtime.js");
+      await writeFile(frame, 'import{main}from"./changed-runtime.js";');
+      await writeFile(runtime, hostSessionSource("new-bundle"));
+      await expect(installHostInlineCompactionAdapter(options)).resolves.toEqual({
+        supported: true,
+      });
+      const { AgentSession } = (await import(pathToFileURL(runtime).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const session = new AgentSession();
+      session._bindExtensionCore({});
+      await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
+        summary: "new-bundle",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("follows a retargeted launcher without giving two hosts each other's helper", async () => {
+    const root = await mkdtemp(join(tmpdir(), "blackhole-retargeted-host-"));
+    try {
+      const first = await makeHostFixture(root, "first", { eligibleForCompaction: false });
+      const second = await makeHostFixture(root, "second", { eligibleForCompaction: true });
+      const link = join(root, "pi");
+      const options = { entrypoint: link, stack: "" };
+      await symlink(first.cli, link);
+      await expect(installHostInlineCompactionAdapter(options)).resolves.toEqual({
+        supported: true,
+      });
+      await rm(link);
+      await symlink(second.cli, link);
+      await expect(installHostInlineCompactionAdapter(options)).resolves.toEqual({
+        supported: true,
+      });
+      for (const [fixture, expected] of [
+        [first, "too_small"],
+        [second, null],
+      ] as const) {
+        const { AgentSession } = (await import(pathToFileURL(fixture.barrel).href)) as {
+          AgentSession: FixtureSessionClass;
+        };
+        const session = new AgentSession();
+        session._bindExtensionCore({});
+        expect(getCompactionIneligibility(session.sessionManager, [])).toBe(expected);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("retries a missing host module even when the launcher has not changed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "blackhole-retry-host-"));
+    try {
+      const { cli, barrel } = await makeHostFixture(root, "host", { eligibleForCompaction: true });
+      await writeFile(cli, 'import{main}from"./runtime.js";');
+      await rm(barrel);
+      const options = { entrypoint: cli, stack: "" };
+      await expect(installHostInlineCompactionAdapter(options)).resolves.toMatchObject({
+        supported: false,
+      });
+      const runtime = join(dirname(cli), "runtime.js");
+      await writeFile(runtime, hostSessionSource("recovered-bundle"));
+      await expect(installHostInlineCompactionAdapter(options)).resolves.toEqual({
+        supported: true,
+      });
+      const { AgentSession } = (await import(pathToFileURL(runtime).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const session = new AgentSession();
+      session._bindExtensionCore({});
+      await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
+        summary: "recovered-bundle",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it.each(["direct import", "createRequire bootstrap"])(

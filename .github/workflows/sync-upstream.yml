@@ -1,0 +1,110 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  SOURCE: https://github.com/k0valik/pi-blackhole.git
+  BRANCH: main
+
+jobs:
+  candidate:
+    if: github.repository == 'zenworr/pi-blackhole' && github.ref == 'refs/heads/pi-package'
+    runs-on: ubuntu-latest
+    outputs:
+      upstream: ${{ steps.merge.outputs.upstream }}
+      tree: ${{ steps.build.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare a clean merge, stopping on conflicts or workflow changes
+        id: merge
+        run: |
+          git fetch --no-tags "$SOURCE" "$BRANCH"
+          if git merge-base --is-ancestor FETCH_HEAD HEAD; then exit 0; fi
+          merged=$(git merge-tree --write-tree HEAD FETCH_HEAD) || { echo "$merged"; exit 1; }
+          git diff --exit-code HEAD "$merged" -- .github/workflows/
+          git read-tree -m -u HEAD "$merged"
+          echo "merged=$merged" >> "$GITHUB_OUTPUT"
+          echo "upstream=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        if: steps.merge.outputs.upstream
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@008330803749db0355799c700092d9a85fd074e9
+        if: steps.merge.outputs.upstream
+      - name: Build and verify the merged package
+        id: build
+        if: steps.merge.outputs.upstream
+        env:
+          MERGED: ${{ steps.merge.outputs.merged }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          git add -- dist/
+          git diff --cached --binary "$MERGED" -- dist/ > "$RUNNER_TEMP/dist.patch"
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+          node --test tests/check-tarball.test.mjs
+          npm pack --dry-run --json --ignore-scripts | node scripts/check-tarball.mjs
+          pnpm verify
+          bash .github/check-host.sh floor
+          bash .github/check-host.sh latest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.merge.outputs.upstream
+        with:
+          name: compiled-diff
+          path: ${{ runner.temp }}/dist.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: candidate
+    if: needs.candidate.outputs.upstream
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      # No install, hooks, or project scripts on the write-capable runner.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: compiled-diff
+          path: ${{ runner.temp }}
+      - name: Reproduce the tested tree without running candidate code
+        env:
+          UPSTREAM: ${{ needs.candidate.outputs.upstream }}
+          TREE: ${{ needs.candidate.outputs.tree }}
+        run: |
+          git fetch --no-tags "$SOURCE" "$BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$UPSTREAM"
+          merged=$(git merge-tree --write-tree HEAD FETCH_HEAD)
+          git read-tree "$merged"
+          if test -s "$RUNNER_TEMP/dist.patch"; then
+            git apply --cached --include='dist/*' "$RUNNER_TEMP/dist.patch"
+          fi
+          git diff --cached --exit-code HEAD -- .github/workflows/
+          test "$(git write-tree)" = "$TREE"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          revision=$(git commit-tree "$TREE" -p HEAD -p FETCH_HEAD -m "Merge upstream $BRANCH and rebuild the Pi package")
+          git push origin "$revision:refs/heads/pi-package"
+      # GITHUB_TOKEN pushes do not generate push CI. The update checker needs
+      # actual CI jobs on the shipped commit, not a run on its parent.
+      - name: Run CI on the published branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci.yml --ref pi-package

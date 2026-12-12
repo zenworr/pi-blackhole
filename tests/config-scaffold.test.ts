@@ -43,6 +43,14 @@ describe("config scaffolding", () => {
     expect(readFileSync(configPath())).toEqual(bytes);
   });
 
+  it("does not attempt a write when the config already exists", () => {
+    scaffoldConfig();
+    const writes = vi.mocked(writeFileSync);
+    writes.mockClear();
+    for (let worker = 0; worker < 64; worker++) scaffoldConfig();
+    expect(writes.mock.calls.length).toBe(0);
+  });
+
   it("preserves a config created immediately before the scaffold write", () => {
     const bytes = Buffer.from("concurrent user config\n");
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

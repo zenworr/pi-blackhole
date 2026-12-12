@@ -43,6 +43,9 @@ function inlineChangelog() {
 export default defineConfig({
   entry: ["index.ts"],
   format: ["esm"],
+  // Use Pi's .js loader (as in pi-subagents), not native .mjs resolution:
+  // a development install beside the extension can contain a second Pi SDK.
+  outExtension: () => ({ js: ".js" }),
   outDir: "dist",
   bundle: true,
   splitting: false,

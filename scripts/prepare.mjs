@@ -9,9 +9,12 @@ const root = join(import.meta.dirname, "..");
 const isWindows = process.platform === "win32";
 const bin = (name) => join(root, "node_modules", ".bin", isWindows ? `${name}.cmd` : name);
 
-// Published packages already include their compiled bundle. Git checkouts must
-// build it, including when Pi removes ignored files during an update.
-if (!existsSync(join(root, ".git")) && existsSync(join(root, "dist", "index.js"))) {
+// The fork ships the tested bundle. Pi installs Git packages with npm; don't
+// rebuild it with a different toolchain or install developer hooks there.
+if (
+  existsSync(join(root, "dist", "index.js")) &&
+  (!existsSync(join(root, ".git")) || process.env.npm_config_user_agent?.startsWith("npm/"))
+) {
   process.exit(0);
 }
 const require = createRequire(import.meta.url);

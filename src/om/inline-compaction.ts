@@ -1,5 +1,5 @@
 import { AgentSession, type CompactionResult } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { debugLog } from "./debug-log.js";
@@ -112,7 +112,26 @@ interface SessionRecord {
   hostBinding?: HostPrepareBinding;
 }
 
+type SourceCache<T> = Map<string, { fingerprint: string; value: T }>;
+
+interface HostImports {
+  bootstrap?: string;
+  main: string[];
+}
+
+interface HostDiscoveryCache {
+  packageManifests: SourceCache<boolean>;
+  imports: SourceCache<HostImports>;
+}
+
+interface HostModule {
+  AgentSession?: PatchableSessionClass;
+  prepareCompaction?: PrepareCompactionLike;
+}
+
 interface AdapterRegistry {
+  hostDiscoveryV1?: HostDiscoveryCache;
+  hostModulesV1?: SourceCache<HostModule | Promise<HostModule>>;
   installs: WeakMap<object, InstalledAdapter>;
   sessions: WeakMap<object, SessionRecord>;
   refreshInstalled: WeakSet<object>;
@@ -472,26 +491,55 @@ function registerSession(
   installNextTurnRefresh(session, registry);
 }
 
-function findPiPackageRoot(startPath: string): string | undefined {
-  let current: string;
-  try {
-    current = dirname(realpathSync(startPath));
-  } catch {
-    return undefined;
-  }
+function fileFingerprint(path: string): string | undefined {
+  const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile()) return undefined;
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
 
+// Keep parsed metadata, not a bundle's source. Stat on every lookup so edits
+// and replacements invalidate it; read/parse failures never enter the cache.
+function readSourceMetadata<T>(
+  cache: SourceCache<T>,
+  path: string,
+  parseSource: (source: string) => T,
+): T | undefined {
+  const fingerprint = fileFingerprint(path);
+  if (!fingerprint) return undefined;
+  const cached = cache.get(path);
+  if (cached?.fingerprint === fingerprint) return cached.value;
+  const value = parseSource(readFileSync(path, "utf8"));
+  cache.set(path, { fingerprint, value });
+  return value;
+}
+
+// Keep Node's usual module identity on platforms with case-folded paths or
+// drive aliases. On Linux the native resolver avoids walking each segment in JS.
+function canonicalHostPath(path: string): string {
+  if (process.platform !== "linux") return realpathSync(path);
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return realpathSync(path);
+  }
+}
+
+function findPiPackageRoot(path: string, cache: HostDiscoveryCache): string | undefined {
+  let current = dirname(path); // The caller already resolved symlinks.
   const filesystemRoot = parse(current).root;
   while (current !== filesystemRoot) {
-    const packagePath = join(current, "package.json");
-    if (existsSync(packagePath)) {
-      try {
-        const manifest = JSON.parse(readFileSync(packagePath, "utf8")) as {
-          name?: string;
-        };
-        if (manifest.name === "@earendil-works/pi-coding-agent") return current;
-      } catch {
-        // Keep walking: an unrelated malformed package must not select a host.
-      }
+    try {
+      const matches = readSourceMetadata(
+        cache.packageManifests,
+        join(current, "package.json"),
+        (source) => {
+          const manifest = JSON.parse(source) as { name?: string } | null;
+          return manifest?.name === "@earendil-works/pi-coding-agent";
+        },
+      );
+      if (matches) return current;
+    } catch {
+      // Keep walking: a missing/malformed package must not select a host.
     }
     current = dirname(current);
   }
@@ -525,51 +573,87 @@ export function parseHostFramePaths(stack: string): string[] {
   return paths;
 }
 
-function findBundledRuntimeModule(entrypoint: string, packageRoot: string): string | undefined {
-  let resolvedEntrypoint: string;
-  let source: string;
-  try {
-    resolvedEntrypoint = realpathSync(entrypoint);
-    source = readFileSync(resolvedEntrypoint, "utf8");
-  } catch {
-    return undefined;
-  }
-
-  // Pi 0.86 wraps the bundled ESM launcher in a createRequire bootstrap. Follow
-  // that local file without executing it or leaving this Pi package. A target
-  // that is missing, unreadable, or out of package keeps the launcher's own
-  // source, so the direct-import scan below still runs.
+function parseHostImports(source: string): HostImports {
   const bootstrap = source.match(
     /\bcreateRequire\s*\(\s*import\.meta\.url\s*\)\s*\(\s*["'](\.[^"']+)["']\s*\)/,
-  );
-  if (bootstrap) {
-    try {
-      const runtime = realpathSync(join(dirname(resolvedEntrypoint), bootstrap[1]));
-      if (findPiPackageRoot(runtime) === packageRoot) {
-        const runtimeSource = readFileSync(runtime, "utf8");
-        resolvedEntrypoint = runtime;
-        source = runtimeSource;
-      }
-    } catch {
-      // Keep the launcher source and fall through to the direct imports.
-    }
-  }
-
+  )?.[1];
+  const main: string[] = [];
+  // V8 can keep a megabyte-sized source alive through a short regex capture.
+  const copy = (specifier: string) => Buffer.from(specifier).toString();
   const namedImport = /\bimport\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g;
   for (const match of source.matchAll(namedImport)) {
     const names = match[1].split(",").map((name) => name.trim().split(/\s+as\s+/)[0]);
-    const specifier = match[2];
-    if (!names.includes("main") || !specifier.startsWith(".")) continue;
+    if (names.includes("main") && match[2].startsWith(".")) main.push(copy(match[2]));
+  }
+  return { bootstrap: bootstrap === undefined ? undefined : copy(bootstrap), main };
+}
 
+function findBundledRuntimeModule(
+  entrypoint: string,
+  packageRoot: string,
+  cache: HostDiscoveryCache,
+): string | undefined {
+  let imports: HostImports | undefined;
+  try {
+    imports = readSourceMetadata(cache.imports, entrypoint, parseHostImports);
+  } catch {
+    return undefined;
+  }
+  if (!imports) return undefined;
+
+  // Pi 0.86 wraps the bundled ESM launcher in a createRequire bootstrap. Follow
+  // that local file without executing it or leaving this Pi package. Resolve
+  // targets afresh: a symlink can change or an absent module can appear without
+  // any change to the launcher's source.
+  if (imports.bootstrap) {
     try {
-      const candidate = realpathSync(join(dirname(resolvedEntrypoint), specifier));
-      if (findPiPackageRoot(candidate) === packageRoot) return candidate;
+      const runtime = canonicalHostPath(join(dirname(entrypoint), imports.bootstrap));
+      if (findPiPackageRoot(runtime, cache) === packageRoot) {
+        const runtimeImports = readSourceMetadata(cache.imports, runtime, parseHostImports);
+        if (runtimeImports) {
+          imports = runtimeImports;
+          entrypoint = runtime;
+        }
+      }
+    } catch {
+      // Keep the launcher imports and fall through to the direct imports.
+    }
+  }
+
+  for (const specifier of imports.main) {
+    try {
+      const candidate = canonicalHostPath(join(dirname(entrypoint), specifier));
+      if (findPiPackageRoot(candidate, cache) === packageRoot) return candidate;
     } catch {
       // Keep searching other named imports before falling back to dist/index.js.
     }
   }
-
   return undefined;
+}
+
+// Pi's loader reads the whole bundle before asking Node for a cached module.
+// Share the import, not the result of installing the adapter on a given host.
+async function importHostModule(registry: AdapterRegistry, file: string): Promise<HostModule> {
+  const path = canonicalHostPath(file);
+  const fingerprint = fileFingerprint(path);
+  if (!fingerprint) throw new Error(`Not a host module: ${path}`);
+  const modules = (registry.hostModulesV1 ??= new Map());
+  const cached = modules.get(path);
+  if (cached?.fingerprint === fingerprint) return cached.value;
+
+  const pending = import(pathToFileURL(path).href) as Promise<HostModule>;
+  modules.set(path, { fingerprint, value: pending });
+  try {
+    const host = await pending;
+    if (modules.get(path)?.value === pending && (host.AgentSession || host.prepareCompaction)) {
+      // Drop the resolved promise and its originating async context.
+      modules.set(path, { fingerprint, value: host });
+    }
+    return host;
+  } finally {
+    // Retry failed imports and missing exports. Don't evict a newer revision.
+    if (modules.get(path)?.value === pending) modules.delete(path);
+  }
 }
 
 /**
@@ -596,9 +680,7 @@ async function resolveHostPrepareCompaction(
       if (existsSync(fullPath)) {
         attemptedPaths = true;
         try {
-          const compModule = (await import(pathToFileURL(fullPath).href)) as {
-            prepareCompaction?: PrepareCompactionLike;
-          };
+          const compModule = await importHostModule(registry, fullPath);
           if (typeof compModule.prepareCompaction === "function") {
             resolvedForRoot = compModule.prepareCompaction;
             firstResolved ??= { prepare: resolvedForRoot, source: fullPath };
@@ -656,12 +738,29 @@ export async function installHostInlineCompactionAdapter(
   const entrypoint = options.entrypoint ?? process.argv[1];
   if (entrypoint) hostPaths.add(entrypoint);
 
+  const registry = getRegistry();
+  // Shared across extension module reloads just like the prototype patches.
+  // Entries describe only file contents; runtime objects and session state do
+  // not belong in this discovery cache.
+  const discovery = (registry.hostDiscoveryV1 ??= {
+    packageManifests: new Map(),
+    imports: new Map(),
+  });
+  const rootsByPath = new Map<string, string>();
   for (const hostPath of hostPaths) {
-    const root = findPiPackageRoot(hostPath);
-    if (root) packageRoots.add(root);
+    try {
+      const path = canonicalHostPath(hostPath);
+      if (rootsByPath.has(path)) continue;
+      const root = findPiPackageRoot(path, discovery);
+      if (root) {
+        rootsByPath.set(path, root);
+        packageRoots.add(root);
+      }
+    } catch {
+      // Source-mapped or removed paths do not identify a host.
+    }
   }
 
-  const registry = getRegistry();
   if ("prepareCompaction" in options) {
     registry.prepareCompaction = options.prepareCompaction;
     registry.prepareCompactionSource = options.prepareCompaction ? "injected" : undefined;
@@ -678,14 +777,11 @@ export async function installHostInlineCompactionAdapter(
   // is therefore tried per root only after that root's fast candidates ran.
   const fastCandidates = new Map<string, string>();
   const attemptedPaths = new Set<string>();
-  for (const hostPath of hostPaths) {
-    for (const packageRoot of packageRoots) {
-      if (findPiPackageRoot(hostPath) !== packageRoot) continue;
-      const bundledRuntime = findBundledRuntimeModule(hostPath, packageRoot);
-      if (!bundledRuntime) continue;
-      fastCandidates.set(bundledRuntime, packageRoot);
-      attemptedPaths.add(bundledRuntime);
-    }
+  for (const [path, packageRoot] of rootsByPath) {
+    const bundledRuntime = findBundledRuntimeModule(path, packageRoot, discovery);
+    if (!bundledRuntime) continue;
+    fastCandidates.set(bundledRuntime, packageRoot);
+    attemptedPaths.add(bundledRuntime);
   }
 
   const failureReasons: string[] = [];
@@ -696,9 +792,7 @@ export async function installHostInlineCompactionAdapter(
   const attempt = async (modulePath: string, packageRoot: string): Promise<void> => {
     attemptedCount += 1;
     try {
-      const hostModule = (await import(pathToFileURL(modulePath).href)) as {
-        AgentSession?: PatchableSessionClass;
-      };
+      const hostModule = await importHostModule(registry, modulePath);
       if (!hostModule.AgentSession) {
         failureReasons.push(`${modulePath}: AgentSession export missing`);
         return;

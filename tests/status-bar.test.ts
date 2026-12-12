@@ -7,6 +7,7 @@
  * the session_compact event note, the statusBar config gate, and shutdown
  * cleanup. Timers run under vi.useFakeTimers.
  */
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/om/debug-log.js", () => ({
@@ -74,6 +75,7 @@ function obsDropped(id: string, coversUpToId: string, observationIds: string[]) 
 }
 
 interface Harness {
+  events: ReturnType<typeof createEventBus>;
   fire: (event: string, ...args: unknown[]) => Promise<void>;
   runtime: {
     config: Record<string, unknown>;
@@ -92,6 +94,7 @@ interface Harness {
 function setup(configOverrides: Record<string, unknown> = {}): Harness {
   const handlers: Record<string, (...args: unknown[]) => unknown> = {};
   const pi = {
+    events: createEventBus(),
     on: vi.fn((name: string, cb: (...args: unknown[]) => unknown) => {
       handlers[name] = cb;
     }),
@@ -129,6 +132,7 @@ function setup(configOverrides: Record<string, unknown> = {}): Harness {
     return last?.[1];
   };
   return {
+    events: pi.events,
     fire: async (event: string, ...args: unknown[]) => {
       const handler = handlers[event];
       if (!handler) throw new Error(`no handler registered for ${event}`);
@@ -155,6 +159,42 @@ describe("status bar", () => {
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+  });
+
+  describe("external footer", () => {
+    const request = "pi-blackhole:threshold:request:v1";
+    const changed = "pi-blackhole:threshold:changed:v1";
+    const ctx = {
+      mode: "tui",
+      sessionManager: { getBranch: () => [], getSessionId: () => "test" },
+    };
+
+    it("shares the resolved threshold without exposing config and detaches on shutdown", async () => {
+      const h = setup({ compaction: "auto", compactionEngine: "blackhole", statusBar: false });
+      const updates = vi.fn();
+      h.events.on(changed, updates);
+      await h.fire("session_start", {}, { ...h.ctx, ...ctx });
+      expect(updates).toHaveBeenCalledWith({ sessionId: "test", threshold: 100_000 });
+      h.events.emit(request, { sessionId: "other" });
+      expect(updates).toHaveBeenCalledTimes(1);
+      h.runtime.config.compactAfterTokens = 55_000;
+      h.events.emit(request, { sessionId: "test" });
+      expect(updates).toHaveBeenLastCalledWith({ sessionId: "test", threshold: 55_000 });
+      await h.fire("session_shutdown");
+      h.events.emit(request, { sessionId: "test" });
+      expect(updates).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([{ compaction: "manual" }, { compactionEngine: "native" }])(
+      "leaves the native fallback available for %j",
+      async (override) => {
+        const h = setup({ compaction: "auto", compactionEngine: "blackhole", ...override });
+        const updates = vi.fn();
+        h.events.on(changed, updates);
+        await h.fire("session_start", {}, { ...h.ctx, ...ctx });
+        expect(updates).toHaveBeenCalledWith({ sessionId: "test", threshold: undefined });
+      },
+    );
   });
 
   describe("uninitialized theme", () => {

@@ -16,14 +16,17 @@ export interface ExtensionApiDoubleOptions {
   appendEntry?: (customType: string, data: unknown) => unknown;
 }
 
-function notImplemented(member: keyof ExtensionAPI): () => never {
+type NewHostMethod = "appendUsage" | "registerPendingNamespace" | "getPendingNamespaces";
+
+function notImplemented(member: keyof ExtensionAPI | NewHostMethod): () => never {
   return () => {
     throw new Error(`createExtensionApiDouble: ${String(member)} is not implemented`);
   };
 }
 
 export function createExtensionApiDouble(options: ExtensionApiDoubleOptions = {}): ExtensionAPI {
-  return {
+  // Check all required methods on both the pinned SDK and newer Pi hosts.
+  const api: ExtensionAPI & Record<NewHostMethod, () => never> = {
     on(...[event, handler]:
       | [event: "turn_end", handler: ExtensionHandler<TurnEndEvent, TurnEndEventResult>]
       | [event: "session_shutdown", handler: ExtensionHandler<SessionShutdownEvent>]
@@ -43,6 +46,9 @@ export function createExtensionApiDouble(options: ExtensionApiDoubleOptions = {}
     appendEntry(customType: string, data: unknown) {
       options.appendEntry?.(customType, data);
     },
+    appendUsage: notImplemented("appendUsage"),
+    registerPendingNamespace: notImplemented("registerPendingNamespace"),
+    getPendingNamespaces: notImplemented("getPendingNamespaces"),
     registerTool: notImplemented("registerTool"),
     registerCommand: notImplemented("registerCommand"),
     registerShortcut: notImplemented("registerShortcut"),
@@ -75,4 +81,5 @@ export function createExtensionApiDouble(options: ExtensionApiDoubleOptions = {}
     unregisterVirtualModel: notImplemented("unregisterVirtualModel"),
     events: createEventBus(),
   };
+  return api;
 }

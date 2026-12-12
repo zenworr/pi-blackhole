@@ -6,9 +6,10 @@ permissions:
 
 on:
   push:
-    branches: [main]
+    branches: [main, pi-package]
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, pi-package]
+  workflow_dispatch:
 
 jobs:
   check:
@@ -22,12 +23,33 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Check the shipped bundle
+        if: github.ref == 'refs/heads/pi-package' || github.base_ref == 'pi-package'
+        run: git diff --exit-code HEAD -- dist/
       - run: node --test tests/check-tarball.test.mjs
       - run: npm pack --dry-run --json --ignore-scripts | node scripts/check-tarball.mjs
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm format:check
+
+  compatibility:
+    name: compat-${{ matrix.host }}-pi
+    if: github.ref == 'refs/heads/pi-package' || github.base_ref == 'pi-package'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [floor, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@008330803749db0355799c700092d9a85fd074e9
+      - run: bash .github/check-host.sh ${{ matrix.host }}
 
   fallow-audit:
     if: github.event_name == 'pull_request'

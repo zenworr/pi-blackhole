@@ -36,7 +36,6 @@
     "CHANGELOG.md",
     "example-config.json"
   ],
-  "type": "module",
   "main": "./dist/index.js",
   "scripts": {
     "build": "tsup",

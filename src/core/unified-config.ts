@@ -1035,10 +1035,12 @@ export function saveUnifiedConfigScoped(
 export function scaffoldConfig(): void {
   try {
     const path = configPath();
+    if (existsSync(path)) return;
     const dir = dirname(path);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
     try {
+      // Still guard the check/write race between processes creating defaults.
       writeFileSync(path, `${JSON.stringify(DEFAULTS, null, 2)}\n`, { flag: "wx" });
     } catch (e) {
       if (typeof e !== "object" || e === null || !("code" in e) || e.code !== "EEXIST") throw e;
