@@ -23,7 +23,7 @@ describe("formatSummary", () => {
       sessionGoal: ["fix auth bug"],
     };
     const r = formatSummary(data);
-    expect(r).toContain("[Session Goal]");
+    expect(r).toContain("[Recent user messages]");
     expect(r).toContain("- fix auth bug");
   });
 
@@ -34,7 +34,7 @@ describe("formatSummary", () => {
       briefTranscript: "[user]\ndo something",
     };
     const r = formatSummary(data);
-    expect(r).toContain("[Session Goal]");
+    expect(r).toContain("[Recent user messages]");
     expect(r).toContain("---");
     expect(r).toContain("[user]\ndo something");
   });
@@ -55,8 +55,8 @@ describe("formatSummary", () => {
       outstandingContext: ["blocker"],
     };
     const r = formatSummary(data);
-    expect(r).toContain("[Session Goal]");
-    expect(r).toContain("[Outstanding Context]");
+    expect(r).toContain("[Recent user messages]");
+    expect(r).toContain("[Earlier reports (not current status)]");
     expect(r).toContain("\n\n");
   });
 

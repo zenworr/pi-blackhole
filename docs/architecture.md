@@ -27,7 +27,7 @@ The core insight: Pi's native LLM compaction erodes detail after repeated cycles
 
 Five architectural pillars define the extension:
 
-1. **Deterministic compaction** — The [[vcc-compaction#compile pipeline]] extracts structured sections (goals, files, commits, preferences, brief transcript) using regex heuristics. No LLM, no hallucination, no API cost. Trigger paths (settled + mid-run) and their history: [[mid-run-compaction]].
+1. **Deterministic compaction** — The [[vcc-compaction#How it works|handoff]] combines cited messages, tool evidence and a brief transcript without a model call. Selection and attribution are best effort. Trigger paths (settled + mid-run) and their history: [[mid-run-compaction]].
 2. **Observational memory** — Three [[observational-memory#The three workers|background workers]] (Observer, Reflector, Dropper) capture timestamped observations and durable reflections in a session ledger that persists across compactions. Detected subagent sessions run no OM by default: [[subagent-detection]].
 3. **Unified configuration** — One JSON file (`~/.pi/agent/pi-blackhole/pi-blackhole-config.json`) replaces two upstream configs. See [[config#Unified configuration]].
 4. **Per-worker model fallback** — Each OM worker has a primary model and ordered fallback list with persisted cooldowns. See [[observational-memory#Model resolution]].
@@ -48,7 +48,8 @@ src/
     normalize.ts              # Raw messages → NormalizedBlock[]
     filter-noise.ts           # Remove thinking blocks, noise tools, XML wrappers
     build-sections.ts         # Orchestrate section extraction
-    summarize.ts              # compile() entry point — pipeline orchestrator
+    user-sources.ts           # Separate user messages from inherited and expanded context
+    summarize.ts              # compileHandoff() — merge records, render summary and append segment
     format.ts                 # Format SectionData → readable summary
     format-recall.ts          # Recall output formatting
     brief.ts                  # Compressed transcript builder with token counting
@@ -64,7 +65,10 @@ src/
     unified-config.ts         # Unified config loading/merging/migration
     settings.ts               # Config scaffolding wrapper
   extract/                    # Section extraction modules
-    goals.ts                  # Extract task goals/scope changes
+    goals.ts                  # Preserve assignment and recent messages
+    outcomes.ts               # Select cited results and retries
+    tool-evidence.ts          # Match tool calls to results
+    shell-evidence.ts         # Recognize supported shell operations
     files.ts                  # Track file activity (read/modified/created)
     preferences.ts            # Extract user preferences
     commits.ts                # Extract git commits
@@ -105,7 +109,11 @@ src/
     memory.ts                 # /blackhole-memory command
     vcc-recall.ts             # /blackhole-recall command
   tools/
-    recall.ts                 # Unified recall tool
+    recall.ts                 # Unified recall tool and live branch snapshot
+    recall-client.ts          # Shared worker queue and cancellation
+    recall-worker.ts          # Worker entry point
+    recall-history.ts         # Session offsets, identity and cache
+    recall-engine.ts          # Search, expansion and drill-down
 ```
 
 ## Data flow
@@ -127,7 +135,7 @@ The extension intercepts two lifecycle events and provides three user-facing com
       │    tokens >= effective threshold (compactAfterTokens, or window-derived ratio/reserve) → ctx.compact()
       │
       └──> session_before_compact hook
-           VCC compile() → structured summary
+           VCC compileHandoff() → structured summary
            + OM injection (reflections + observations from ledger)
            → Replacement block sent to agent
 ```
@@ -139,7 +147,7 @@ The extension registers five lifecycle hooks via `pi.on()`:
 - **`agent_start`** — Triggers [[observational-memory#Consolidation pipeline|consolidation]] check (are any workers due?) and aborts pending auto-compaction from the previous turn.
 - **`turn_end`** — Same consolidation check as `agent_start`.
 - **`agent_end`** — Evaluates [[observational-memory#Compaction trigger|auto-compaction threshold]]. If tokens exceed the effective threshold — `compactAfterTokens`, or a context-window-derived `compactAfterRatio` / `compactReserveTokens` value — schedules `ctx.compact()` after the agent becomes idle.
-- **`session_before_compact`** — The central hook. Runs VCC `compile()` and appends OM content. See [[vcc-compaction#before-compact hook]].
+- **`session_before_compact`** — The central hook. Runs VCC `compileHandoff()` and appends OM content. See [[vcc-compaction#before-compact hook]].
 - **`session_compact_failed`** — Failure visibility for aborted/failed compactions: structured trace, `compactInFlight` reset, overflow-retry notification, and attribution fix. Available from pi 0.84.3. See [[observational-memory#Compaction trigger#Compact-failure handling]].
 
 ## Key types
@@ -223,7 +231,7 @@ The `createBridgeStreamFn()` in [[src/om/provider-stream.ts]] lets jiti-loaded a
 
 pi-blackhole carries DNA from both upstreams but has diverged significantly. A lockstep audit system (`.pi/skills/lockstep/`) classifies each upstream commit for porting decisions.
 
-- **From pi-vcc**: The `compile()` pipeline, section extraction, recall core — `src/core/` and `src/extract/` modules are largely unmodified from upstream.
+- **From pi-vcc**: The original `compile()` pipeline, section extraction and recall core. This fork changes both extraction and recall.
 - **From pi-observational-memory**: Session-ledger-based observation/reflection capture, memory agents, ledger folding — `src/om/ledger/` is unmodified, `src/om/runtime.ts` and `src/om/consolidation.ts` are modified for fallback chains.
 - **pi-blackhole additions**: Unified config, per-worker model fallback with cooldowns, manual flush mode, memory toggle, per-session pending state, provider stream bridge, retryable error detection, improved prompts, OM-recall coupling, thinking level support.
 

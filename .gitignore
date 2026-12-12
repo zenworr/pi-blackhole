@@ -1,6 +1,7 @@
 node_modules/
 dist/*
 !dist/index.js
+!dist/recall-worker.mjs
 __pycache__/
 *.pyc
 

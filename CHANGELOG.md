@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Changed in the zenworr fork
+
+- Compaction keeps the assignment, recent user instructions and cited tool results separate. The first request after a cut reminds the agent to check the current objective and verify what finished.
+- `recall` scans and searches session history off the UI thread. The same tool works directly and in Code Mode.
+
 ---
 
 ## [0.5.20] - 2026-11-29

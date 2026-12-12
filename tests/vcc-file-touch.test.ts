@@ -1,7 +1,9 @@
+import { homedir } from "node:os";
 import { describe, it, expect } from "vitest";
 import type { Message } from "@earendil-works/pi-ai";
 
 import { collectFilesTouched } from "../src/extract/file-touch.js";
+import { normalize } from "../src/core/normalize.js";
 import { buildSections } from "../src/core/build-sections.js";
 
 // ── message builders ─────────────────────────────────────────────
@@ -68,6 +70,231 @@ const opsOf = (touched: ReturnType<typeof collectFilesTouched>, pathSuffix: stri
   ).toBe(1);
   return matches[0].operations;
 };
+
+describe("file evidence through buildSections", () => {
+  const sections = (messages: Message[], paths: string[] = []) =>
+    buildSections({
+      messages,
+      blocks: normalize(messages),
+      cwd: "/repo",
+      fileOps: { readFiles: paths, modifiedFiles: paths },
+    }).filesAndChanges;
+  it.each(["read", "edit", "write", "Edit", "read_file"])(
+    "does not resurrect a failed %s via Pi seeds or argument scan",
+    (name) => {
+      const id = nextId();
+      expect(
+        sections(
+          [
+            assistantWith({ id, name, args: { path: "src/bad" } }),
+            toolResult(id, name, "ENOENT", { isError: true }),
+          ],
+          ["/repo/src/bad"],
+        ),
+      ).toEqual([]);
+    },
+  );
+  it("rejects unconfirmed, no-op and mismatched results", () => {
+    const m = [
+      assistantWith(
+        { id: "a", name: "write", args: { path: "a" } },
+        { id: "b", name: "edit", args: { path: "b" } },
+        { id: "c", name: "edit", args: { path: "c" } },
+      ),
+      toolResult("b", "edit", "No changes made to b."),
+      toolResult("c", "read", "ok"),
+    ];
+    expect(sections(m, ["a", "b", "c"])).toEqual([]);
+  });
+  it("does not upgrade reads based on failed edits", () => {
+    const m = [
+      assistantWith(
+        { id: "a", name: "read", args: { path: "a" } },
+        { id: "b", name: "edit", args: { path: "a" } },
+      ),
+      toolResult("b", "edit", "oops", { isError: true }),
+      toolResult("a", "read", "ok"),
+    ];
+    expect(sections(m, ["a"])).toEqual(["Read: a"]);
+  });
+  it("preserves real cwd-prefixed subdirectories", () => {
+    const m = [
+      assistantWith(
+        { id: "a", name: "edit", args: { path: "repo/index" } },
+        { id: "b", name: "edit", args: { path: "/repo/repo/index" } },
+      ),
+      toolResult("a", "edit", "ok"),
+      toolResult("b", "edit", "ok"),
+    ];
+    expect(sections(m)).toEqual(["Modified (1):\n  repo/index,"]);
+  });
+  it("resolves Pi @ and home prefixes", () => {
+    const m = [
+      assistantWith({ id: "a", name: "read", args: { path: "@~/file.txt" } }),
+      toolResult("a", "read", "ok"),
+    ];
+    expect(collectFilesTouched(m, "/repo").map((t) => t.path)).toEqual([homedir() + "/file.txt"]);
+  });
+  it("does not infer creation from untracked status after editing an existing file", () => {
+    const messages = [
+      assistantWith({ id: "a", name: "edit", args: { path: "local" } }),
+      toolResult("a", "edit", "ok"),
+    ];
+    expect(
+      buildSections({
+        messages,
+        blocks: normalize(messages),
+        cwd: "/repo",
+        gitTags: new Map([["/repo/local", "new"]]),
+      }).filesAndChanges,
+    ).toEqual(["Modified (1):\n  local (new),"]);
+  });
+  it("resolves anchor confirmations containing spaces", () => {
+    const m = [
+      assistantWith({ id: "a", name: "replace", args: {} }),
+      toolResult(
+        "a",
+        "replace",
+        "Successfully replaced in src/my file.ts. Added 1 line(s), removed 0 line(s).",
+      ),
+    ];
+    expect(sections(m)).toEqual(["Modified (1):\n  src/my file.ts,"]);
+  });
+  it("does not redirect a recreated file to an earlier move destination", () => {
+    expect(
+      sections([
+        bashMessage("touch original"),
+        bashMessage("mv original copy"),
+        bashMessage("touch original"),
+      ]),
+    ).toEqual(["Modified (2):\n  original,\n  copy,"]);
+  });
+  it("does not resurrect moved or deleted paths", () => {
+    const m = [
+      assistantWith(
+        { id: "a", name: "write", args: { path: "draft" } },
+        { id: "b", name: "write", args: { path: "temp" } },
+      ),
+      toolResult("a", "write", "ok"),
+      toolResult("b", "write", "ok"),
+      bashMessage("rm temp"),
+      bashMessage("mv draft final"),
+    ];
+    expect(sections(m, ["draft", "temp"])).toEqual(["Modified (1):\n  final,"]);
+  });
+  it.each([true, false])(
+    "tracks only confirmed nested operations independently of outer isError=%s",
+    (isError) => {
+      const m = {
+        role: "toolResult" as const,
+        toolName: "codemode",
+        toolCallId: "batch",
+        content: [],
+        timestamp: 5,
+        isError,
+        nestedCalls: {
+          complete: false,
+          calls: [
+            { id: "batch/0", name: "read", arguments: { path: "info" }, status: "ok" as const },
+            { id: "batch/1", name: "write", arguments: { path: "lost" }, status: "error" as const },
+            {
+              id: "batch/2",
+              name: "edit",
+              arguments: { path: "wait" },
+              status: "unfinished" as const,
+            },
+            { id: "batch/3", name: "write", arguments: { path: "saved" }, status: "ok" as const },
+            { id: "batch/4", name: "edit", argumentsBytes: 20000, status: "ok" as const },
+          ],
+        },
+      };
+      expect(
+        sections(
+          [assistantWith({ id: "batch", name: "codemode", args: { code: "" } }), m],
+          ["lost", "wait"],
+        ),
+      ).toEqual(["Modified (1):\n  saved,", "Read: info"]);
+    },
+  );
+  it("ignores unsuccessful direct shell commands", () => {
+    expect(sections([Object.assign(bashMessage("touch nope"), { exitCode: 1 })])).toEqual([]);
+  });
+  it.each([
+    "true || touch skipped",
+    "touch absent || true",
+    "touch $DIR/foo",
+    "echo test # >comment",
+    "cd $REMOTE && touch unknown",
+    "cat missing; true",
+    "echo x 2>&1",
+    "echo '>quoted'",
+    "cp source .",
+    "cat *.md",
+    "mv source .",
+    "patch --dry-run doc < file.patch",
+    "rsync --dry-run input output",
+    "touch absent | true",
+    "cat missing | true",
+    "cat <<EOF\nanything\nEOF",
+    "touch -r template target -c",
+    "patch -p1 < changes.patch",
+    "cp -n src dest",
+    "cd missing; touch unknown",
+    "cd ~/missing && echo ok; touch result",
+    "set -e; cd ~/missing && echo ok; touch result",
+  ])("avoids ambiguous shell operands: %s", (cmd) => {
+    expect(sections([bashMessage(cmd)])).toEqual([]);
+  });
+  it("tracks an absolute sed target without recording the expression", () => {
+    expect(sections([bashMessage("sed -i 's/a/b/' /repo/src/test.ts")])).toEqual([
+      "Modified (1):\n  src/test.ts,",
+    ]);
+  });
+  it("does not infer deletion after git rm --cached", () => {
+    expect(sections([bashMessage("touch local"), bashMessage("git rm --cached local")])).toEqual([
+      "Modified (1):\n  local,",
+    ]);
+  });
+  it("does not infer file modifications from touch timestamp arguments", () => {
+    expect(sections([bashMessage("touch -d 'yesterday' target")])).toEqual([
+      "Modified (1):\n  target,",
+    ]);
+  });
+  it.each(["&>", "&>>"])("tracks combined stdout and stderr %s", (op) => {
+    expect(sections([bashMessage(`build ${op} log.txt`)])).toEqual(["Modified (1):\n  log.txt,"]);
+  });
+  it("resolves home operands on a checked directory change", () => {
+    expect(sections([bashMessage("cd ~/work && sed -i 's/a/b/' src/file.ts")])).toEqual([
+      `Modified (1):\n  ${homedir()}/work/src/file.ts,`,
+    ]);
+  });
+  it.each(["echo $(date) > stamp.txt", "echo `date` > stamp.txt"])(
+    "retains the independent literal redirect: %s",
+    (cmd) => {
+      expect(sections([bashMessage(cmd)])).toEqual(["Modified (1):\n  stamp.txt,"]);
+    },
+  );
+  it.each([
+    "printf x > out.txt; echo done",
+    "cd /work; sed -i s/a/b/ src/file.ts",
+    "cd '~/repo' && touch x",
+    "touch $(choose-file)",
+  ])("does not infer success or paths from ambiguous commands: %s", (cmd) => {
+    expect(sections([bashMessage(cmd)])).toEqual([]);
+  });
+  it("handles literal shell cd and ../ operands", () => {
+    expect(sections([bashMessage("cd 'work tree' && touch new && cat ../doc")])).toEqual([
+      "Modified (1):\n  work tree/new,",
+      "Read: doc",
+    ]);
+  });
+  it("does not resurrect unconfirmed legacy calls", () => {
+    expect(
+      buildSections({ blocks: [{ kind: "tool_call", name: "Edit", args: { file_path: "path" } }] })
+        .filesAndChanges,
+    ).toEqual([]);
+  });
+});
 
 // ── collector: native tools ──────────────────────────────────────
 
@@ -219,7 +446,9 @@ describe("collectFilesTouched — bash mutations", () => {
   });
 
   it("tracks reads from cat/head/tail", () => {
-    const messages: Message[] = [bashMessage("cat README.md | head -5 && tail -3 CHANGELOG.md")];
+    const messages: Message[] = [
+      bashMessage("set -o pipefail; cat README.md | head -5 && tail -3 CHANGELOG.md"),
+    ];
     const touched = collectFilesTouched(messages, "/repo");
     expect(opsOf(touched, "README.md").has("read")).toBe(true);
     expect(opsOf(touched, "CHANGELOG.md").has("read")).toBe(true);
@@ -397,7 +626,10 @@ describe("buildSections Files And Changes — path cleanup and recency ordering"
     // Raw tool args carry editor strings — without cleanup the literal
     // `"src/quoted.ts:10-40"` becomes a phantom entry distinct from the file.
     const r = buildSections({
-      blocks: [{ kind: "tool_call", name: "Edit", args: { file_path: '"src/quoted.ts:10-40"' } }],
+      blocks: [
+        { kind: "tool_call", name: "Edit", args: { file_path: '"src/quoted.ts:10-40"' } },
+        { kind: "tool_result", name: "Edit", text: "ok", isError: false },
+      ],
     });
     const files = r.filesAndChanges.join("\n");
     expect(files).toContain("Modified (1):");
@@ -406,14 +638,17 @@ describe("buildSections Files And Changes — path cleanup and recency ordering"
 
   it("strips #L anchors from legacy tool-arg paths", () => {
     const r = buildSections({
-      blocks: [{ kind: "tool_call", name: "read", args: { path: "src/anchor.ts#L12" } }],
+      blocks: [
+        { kind: "tool_call", name: "read", args: { path: "src/anchor.ts#L12" } },
+        { kind: "tool_result", name: "read", text: "ok", isError: false },
+      ],
     });
     const files = r.filesAndChanges.join("\n");
     expect(files).toContain("Read: src/anchor.ts");
     expect(files).not.toContain("#L");
   });
 
-  it("orders Modified by touch recency ahead of fileOps seeds", () => {
+  it("orders Modified by touch recency without importing unverified fileOps seeds", () => {
     // The collector output is recency-ordered (most recent first); Pi's
     // fileOps lists are unordered. Seeding touched first keeps the latest
     // touches at the head of the capped line.
@@ -439,6 +674,6 @@ describe("buildSections Files And Changes — path cleanup and recency ordering"
     const idxSeed = modifiedSection.indexOf("seed.ts");
     expect(idxNew).toBeGreaterThanOrEqual(0);
     expect(idxNew).toBeLessThan(idxOld);
-    expect(idxNew).toBeLessThan(idxSeed);
+    expect(idxSeed).toBe(-1);
   });
 });

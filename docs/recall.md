@@ -1,6 +1,6 @@
 # Recall System
 
-The recall system provides searchable session history after compaction. Pi's default compaction discards old messages; blackhole preserves them through a unified `recall` tool and `/blackhole-recall` command.
+Search the session transcript, including turns no longer in model context, with the `recall` tool or `/blackhole-recall` command.
 
 ## recall tool
 
@@ -8,9 +8,7 @@ The agent gets a unified `recall` tool registered via [[src/tools/recall.ts]]. I
 
 ### Entry expansion (#N)
 
-Expands a session entry by index to show full content (not truncated). Parsed by `VCC_ENTRY_PATTERN` (`/^#(\d+)$/`).
-
-Calls `vccRecall({ query: "", expand: [index] })`, merges expanded entries into results (appends non-overlapping, replaces overlapping). Invalid indices outside available range are reported via `invalidExpandIndices()`.
+A bare `#42` expands that entry on the active lineage, subject to the response budget. Use `expand: [42, 57]` for multiple entries, optionally alongside a search. Use `scope: "all"` with `expand` to include other branches.
 
 ### Drill-down (#N:path / #N:text)
 
@@ -29,7 +27,7 @@ Pattern: `#(\d+):(.+?)(?::(full|\d+(?::\d+)?))?$`
 | `#42:text:full` | Full message body (50KB cap) |
 | `#42:text:30` / `#42:text:30:20` | Message-body windows |
 
-Reads raw session JSONL via `loadAllMessages()`, finds content-bearing tool calls via `isContentBearing()`, matches path via `tc.path.includes(pathPattern)`. Formats edits as `--- edit N ---\noldText\n--- becomes ---\nnewText`. The `#N:text` form covers user/assistant/toolResult text plus bashExecution command+output, so budget-clipped expanded entries can be paged in full.
+Looks up the requested entry and matches content-bearing tool calls by path substring. Formats edits as `--- edit N ---\noldText\n--- becomes ---\nnewText`. The `#N:text` form covers user/assistant/toolResult text plus bashExecution command+output, so budget-clipped expanded entries can be paged in full.
 
 ### Response budget
 
@@ -47,7 +45,7 @@ The knob is `recallResponseMaxChars` (env `PI_BLACKHOLE_RECALL_RESPONSE_MAX_CHAR
 
 Recovers source evidence for a specific observation or reflection from the session ledger. Parsed by `MEMORY_ID_PATTERN` (`/^[a-f0-9]{12}$/`).
 
-Calls `omRecall(id)` → `recallMemorySources()` from [[src/om/ledger/recall.ts]]. Shows observations (with `[dropped]` marker for tombstoned ones), reflections, and source entries. Annotates sources with `#N` indices via `buildIndexMap()` + `formatEntryIndexAnnotation()`.
+Uses the active branch ledger, including unsaved observations. Shows observations (with `[dropped]` marker for tombstoned ones), reflections, and source entries. Annotates sources with `#N` indices via `buildIndexMap()` + `formatEntryIndexAnnotation()`.
 
 ### Free text search (BM25)
 
@@ -97,7 +95,7 @@ OM integration is wrapped in try/catch — branch may not be available in all co
 
 ## /blackhole-recall command
 
-User-facing command for interactive session history search. Defined in [[src/commands/vcc-recall.ts]]. Same engine as the `recall` tool.
+User-facing command for interactive session history search. Defined in [[src/commands/vcc-recall.ts]]. Shares search and formatting helpers, but does not use the tool’s worker.
 
 The command renders to the TUI for the human operator, so it is intentionally not covered by the `recallResponseMaxChars` total budget (per-entry snippet/body clips still apply via the shared modules). Capping user-facing command output is a separate follow-up.
 
@@ -115,16 +113,11 @@ Results shown as a collapsible message and auto-fed to the agent as context. Cal
 
 ## Session file access
 
-All session access goes through `loadAllMessages()` in [[src/core/load-messages.ts]]. LRU cache:
+The tool scans, searches and pages JSONL in a worker started on first use and released when idle. Concurrent searches queue on one worker. This keeps Pi responsive even when a broad query takes seconds. Canceling a search does not discard other queued calls.
 
-- Max 3 entries
-- 2-second TTL, actively released by an unref'ed timer (also checked on access)
-- Source files above 64 MiB are not cached; recall rescans them on every call
-- Total retained source bytes capped at 128 MiB, evicting the oldest entries first
-  (source bytes approximate weight — decoded objects are several times larger)
-- mtime-based invalidation (detects file changes between cache hits)
-- Cache key includes `allowedEntryIds` set (sorted JSON for collision-free lineage filtering)
-- Parse errors logged via `console.warn()` but don't throw
+The worker remembers offsets and reuses decoded rows for the last session within a memory budget. It rechecks changed files and applies the calling branch’s filter on every lookup. If the file is replaced or keeps changing while being read, retry from the intended session. Live memory records stay in Pi; the full session is not copied into each request.
+
+The interactive command still uses the separate cache in [[src/core/load-messages.ts]].
 
 ## Content indexing
 

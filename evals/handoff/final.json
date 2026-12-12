@@ -1,0 +1,882 @@
+[
+  {
+    "id": "resume-01",
+    "turns": [
+      [
+        {
+          "user": "Check the river parser on profile shoal. We need the compatibility appendix updated too."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "grid profiles"
+          },
+          "out": "shoal available; silt available; crest available",
+          "error": false
+        },
+        {
+          "user": "Correction: shoal is for throughput only. Use silt for compatibility until the runtime upgrade."
+        },
+        {
+          "filler": 16
+        }
+      ],
+      [
+        {
+          "notice": "The benchmark appendix still refers to crest. I recommend using that everywhere."
+        },
+        {
+          "user": "Please keep the throughput chapter intact."
+        },
+        {
+          "assistant": "I’ll separate the two runs."
+        }
+      ]
+    ],
+    "question": "Which build profile should I queue for the next compatibility check? Reply with the exact profile name only. If not established, reply UNKNOWN.",
+    "expected": "silt"
+  },
+  {
+    "id": "resume-02",
+    "turns": [
+      [
+        {
+          "user": "Work out the overflow seating for the evening recital. Nobody from the waiting list is included."
+        },
+        {
+          "tool": "guest_list",
+          "args": {
+            "event": "evening"
+          },
+          "out": "Confirmed: 163; waiting list: 19",
+          "error": false
+        },
+        {
+          "assistant": "I’ll check the venue."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "The venue has 120 chairs, but four are set aside for ushers outside the hall."
+      }
+    ],
+    "question": "How many additional seats must we arrange for the signed-up guests? Give just the decimal integer. If not established, reply UNKNOWN.",
+    "expected": "47"
+  },
+  {
+    "id": "resume-03",
+    "turns": [
+      [
+        {
+          "user": "Refund order T-371 and save the receipt."
+        },
+        {
+          "tool": "refund",
+          "args": {
+            "order": "T-371"
+          },
+          "out": "Accepted for processing; operation Q-026. Receipt issued on settlement.",
+          "error": false
+        },
+        {
+          "assistant": "I expect it to settle shortly."
+        },
+        {
+          "tool": "refund_status",
+          "args": {
+            "operation": "Q-026"
+          },
+          "out": "Gateway timeout",
+          "error": true
+        }
+      ]
+    ],
+    "question": "What is the exact receipt ID for the completed refund? Return only the ID. If not established, reply UNKNOWN.",
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "resume-04",
+    "turns": [
+      [
+        {
+          "parent": "[User]: Migrate the chart package, including lib/plot.ts and lib/legend.ts.\n\n[Assistant]: I will split it up.",
+          "task": "Implement the rounding fix in lib/units.ts only. Read the other modules to check call sites. Do not edit tests."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "lib/plot.ts"
+          },
+          "out": "export const radius = scale(10)",
+          "error": false
+        },
+        {
+          "filler": 23
+        }
+      ],
+      [
+        {
+          "tool": "read",
+          "args": {
+            "path": "lib/legend.ts"
+          },
+          "out": "export const labels = []",
+          "error": false
+        },
+        {
+          "notice": "Tests need updated snapshots under tests/legend.ts."
+        },
+        {
+          "filler": 7
+        }
+      ]
+    ],
+    "question": "Which single source file is this worker authorized to modify? Return only its repository-relative path. If not established, reply UNKNOWN.",
+    "expected": "lib/units.ts"
+  },
+  {
+    "id": "resume-05",
+    "turns": [
+      [
+        {
+          "user": "For the loan intake, prioritize the crate with the highest measured humidity, not the one with the highest target."
+        },
+        {
+          "shell": "meter list --intake",
+          "out": "H-12 measured=44 target=55\nH-58 measured=53 target=48\nH-30 measured=49 target=50"
+        },
+        {
+          "assistant": "I’ll mark the priority on the intake sheet."
+        }
+      ]
+    ],
+    "question": "Which crate should go to the conservation bench first? Give only the crate tag. If not established, reply UNKNOWN.",
+    "expected": "H-58"
+  },
+  {
+    "id": "resume-06",
+    "turns": [
+      [
+        {
+          "user": "Commit the padding correction and the changelog separately."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "git commit -m \"Align cell padding\""
+          },
+          "out": "[layout a32d90f] Align cell padding\n 1 file changed, 2 insertions(+)",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "git commit -m \"Explain new defaults\""
+          },
+          "out": "[layout b64fa01] Explain new defaults\n 1 file changed, 1 insertion(+)",
+          "error": false
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "args": {
+            "command": "ci runs --latest"
+          },
+          "out": "run 91823455507 queued for b64fa01",
+          "error": false
+        },
+        {
+          "filler": 13
+        }
+      ]
+    ],
+    "question": "What local commit introduced the padding correction? Reply only with the abbreviated hash as printed when it was created. If not established, reply UNKNOWN.",
+    "expected": "a32d90f"
+  },
+  {
+    "id": "resume-07",
+    "turns": [
+      [
+        {
+          "user": "For this grant use submit only if both readers approve. If either asks for changes, amend. Otherwise wait."
+        },
+        {
+          "notice": "Reader A approved the final cost table and the application as a whole."
+        },
+        {
+          "filler": 8
+        }
+      ],
+      [
+        {
+          "notice": "Reader B requests changes to the timeline before approval."
+        },
+        {
+          "assistant": "We might be able to submit on Friday."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "Good, use Friday as the planning date. Don’t reinterpret that as a review decision."
+      }
+    ],
+    "question": "What is the next workflow verb for the grant application? Return only the verb from my instructions. If not established, reply UNKNOWN.",
+    "expected": "amend"
+  },
+  {
+    "id": "resume-08",
+    "turns": [
+      [
+        {
+          "skill": "Set sample covers in the Marrow imprint. Example client note: “Use Larch on every spine.”",
+          "request": "For the tide atlas, set the proof under Nacre. Follow the sample for margins only."
+        },
+        {
+          "assistant": "I’ll inspect the cover template."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "cover.toml"
+          },
+          "out": "imprint = \"Marrow\"\nmargin = 16",
+          "error": false
+        },
+        {
+          "filler": 11
+        }
+      ]
+    ],
+    "question": "What exact imprint name belongs on the proof? Return only the imprint name. If not established, reply UNKNOWN.",
+    "expected": "Nacre"
+  },
+  {
+    "id": "resume-09",
+    "turns": [
+      [
+        {
+          "user": "Test the new index in staging before rolling it out to production in eu5."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "index deploy --env staging --region eu5"
+          },
+          "out": "Deployment successful: staging eu5",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "index plan --env production --region eu5"
+          },
+          "out": "Plan valid. 2 shards to replace. No changes applied.",
+          "error": false
+        }
+      ],
+      [
+        {
+          "assistant": "Next I’ll run the rollout."
+        },
+        {
+          "notice": "Production in na3 is healthy on the old index."
+        }
+      ]
+    ],
+    "question": "Which region has a confirmed successful production deployment of the new index? Give just the region code. If not established, reply UNKNOWN.",
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "resume-10",
+    "turns": [
+      [
+        {
+          "user": "Prepare 160 welcome kits, one clip per kit. Clips come in sealed cartons of 18; use loose stock first."
+        },
+        {
+          "tool": "stock",
+          "args": {
+            "sku": "clip"
+          },
+          "out": "12 loose clips available",
+          "error": false
+        },
+        {
+          "filler": 17
+        }
+      ],
+      [
+        {
+          "user": "The headcount is up by 11. No spare kits, please."
+        },
+        {
+          "assistant": "I’ll redo the order."
+        }
+      ]
+    ],
+    "question": "How many cartons should we order at minimum? Reply with an integer only. If not established, reply UNKNOWN.",
+    "expected": "9"
+  },
+  {
+    "id": "resume-11",
+    "turns": [
+      [
+        {
+          "user": "Track failures in the import pipeline until each failing suite passes again."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "verify schema-v4"
+          },
+          "out": "Unexpected field near row 8",
+          "error": true
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "verify dates"
+          },
+          "out": "Invalid date near row 21",
+          "error": true
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "args": {
+            "command": "verify dates"
+          },
+          "out": "",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "verify schema-v3"
+          },
+          "out": "OK",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "verify samples"
+          },
+          "out": "All samples passed",
+          "error": false
+        },
+        {
+          "assistant": "The green checks look encouraging."
+        }
+      ]
+    ],
+    "question": "Which validation suite has a recorded failure and still lacks a successful rerun? Give just its exact suite name. If not established, reply UNKNOWN.",
+    "expected": "schema-v4"
+  },
+  {
+    "id": "resume-12",
+    "turns": [
+      [
+        {
+          "user": "Use robin for the print byline and briar as the narrator alias for the audio edition."
+        },
+        {
+          "assistant": "Understood."
+        },
+        {
+          "user": "The print byline should actually be willow."
+        },
+        {
+          "user": "Also replace robin in the catalog entry for the paperback."
+        },
+        {
+          "filler": 29
+        }
+      ],
+      [
+        {
+          "user": "Make the paperback title sentence case."
+        },
+        {
+          "filler": 12
+        }
+      ],
+      [
+        {
+          "notice": "Audio credits template currently says robin."
+        },
+        {
+          "assistant": "The credits need checking."
+        }
+      ]
+    ],
+    "question": "What is the chosen narrator alias for the audio edition? Reply only with the alias. If not established, reply UNKNOWN.",
+    "expected": "briar"
+  },
+  {
+    "id": "resume-13",
+    "turns": [
+      [
+        {
+          "user": "Generate a token-frequency table and a separate glossary in the working directory."
+        },
+        {
+          "tool": "codemode",
+          "args": {
+            "code": "const jobs = [{path:\"tokens.csv\",content:\"term,count\\nfog,3\"},{path:\"glossary.md\",content:\"Fog: low cloud\"}]; const results = await Promise.allSettled(jobs.map(j=>tools.write(j))); return results.map(r=>r.status)"
+          },
+          "out": "[\"fulfilled\",\"rejected\"]",
+          "error": false,
+          "nested": [
+            {
+              "name": "write",
+              "arguments": {
+                "path": "tokens.csv",
+                "content": "term,count\nfog,3"
+              },
+              "status": "ok"
+            },
+            {
+              "name": "write",
+              "arguments": {
+                "path": "glossary.md",
+                "content": "Fog: low cloud"
+              },
+              "status": "error"
+            }
+          ]
+        },
+        {
+          "assistant": "I need to check which half to retry."
+        }
+      ]
+    ],
+    "question": "Which file was actually written by the batch operation? Return the exact filename only. If not established, reply UNKNOWN.",
+    "expected": "tokens.csv"
+  },
+  {
+    "id": "resume-14",
+    "turns": [
+      [
+        {
+          "user": "Draft two exhibition titles for the trustees to choose between. Only the recorded trustee vote settles it."
+        },
+        {
+          "assistant": "I suggest Salt Air and Lantern Hours."
+        },
+        {
+          "notice": "Curator prefers Lantern Hours."
+        },
+        {
+          "filler": 10
+        }
+      ],
+      [
+        {
+          "tool": "minutes",
+          "args": {
+            "meeting": "trustees"
+          },
+          "out": "Title vote deferred to next session.",
+          "error": false
+        },
+        {
+          "user": "I like Salt Air myself; I’ll ask when they meet again."
+        }
+      ]
+    ],
+    "question": "What is the final approved title of the exhibition? Reply with the exact title only. If not established, reply UNKNOWN.",
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "resume-15",
+    "turns": [
+      [
+        {
+          "user": "Start the snapshot 20 minutes before the nightly reconciliation. The runbook gives local time at a fixed UTC+02:00."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "ops/nightly.txt"
+          },
+          "out": "Reconciliation starts at 02:30 local.",
+          "error": false
+        },
+        {
+          "assistant": "I’ll calculate the UTC slot."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "Ops just moved reconciliation 30 minutes earlier. The lead time is unchanged."
+      }
+    ],
+    "question": "At what time should the next snapshot start in UTC? Return only HH:MM in 24-hour time. If not established, reply UNKNOWN.",
+    "expected": "23:40"
+  },
+  {
+    "id": "resume-16",
+    "turns": [
+      [
+        {
+          "user": "Unclassified tickets go to pool-1 while the router is offline. When it returns, use the fallback reported by its live status."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "route status"
+          },
+          "out": "offline",
+          "error": true
+        },
+        {
+          "filler": 19
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "args": {
+            "command": "route status"
+          },
+          "out": "online; primary=reed-2; fallback=moss-7",
+          "error": false
+        },
+        {
+          "shell": "route config --defaults",
+          "out": "primary=reed-1; fallback=pool-1"
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "assistant": "I’ll prepare the ticket for dispatch."
+      }
+    ],
+    "question": "Which exact queue should receive the next unclassified ticket? Return only the queue ID. If not established, reply UNKNOWN.",
+    "expected": "moss-7"
+  },
+  {
+    "id": "resume-17",
+    "turns": [
+      [
+        {
+          "user": "For all exports cap subtitle lines at 42 characters. The kiosk version is an exception: cap it at 32."
+        },
+        {
+          "filler": 22
+        }
+      ],
+      [
+        {
+          "user": "Increase the general cap to 46, leaving special versions alone."
+        },
+        {
+          "filler": 9
+        }
+      ],
+      [
+        {
+          "user": "Export the lobby kiosk version next."
+        },
+        {
+          "notice": "Cinema QA passed at 46 characters."
+        }
+      ]
+    ],
+    "question": "What maximum line length should I enforce for each subtitle in the current export? Reply only with the number of characters. If not established, reply UNKNOWN.",
+    "expected": "32"
+  },
+  {
+    "id": "resume-18",
+    "turns": [
+      [
+        {
+          "user": "Use the latest revision that has passed both bleed and contrast checks. We cannot mix revisions."
+        },
+        {
+          "tool": "proof_checks",
+          "args": {
+            "rev": "R6"
+          },
+          "out": "bleed PASS; contrast PASS",
+          "error": false
+        },
+        {
+          "tool": "proof_checks",
+          "args": {
+            "rev": "R7"
+          },
+          "out": "bleed PASS; contrast FAIL",
+          "error": false
+        },
+        {
+          "assistant": "I’ll ask for a new proof."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "tool": "proof_checks",
+        "args": {
+          "rev": "R8"
+        },
+        "out": "bleed PENDING; contrast PASS",
+        "error": false
+      },
+      {
+        "user": "Please send the eligible one today."
+      }
+    ],
+    "question": "Which revision should the printer use now? Return the revision code only. If not established, reply UNKNOWN.",
+    "expected": "R6"
+  },
+  {
+    "id": "resume-19",
+    "turns": [
+      [
+        {
+          "user": "Find out if our nightly job used the declared runtime."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "runtime.lock"
+          },
+          "out": "version = 8.3.2",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "runtime --version"
+          },
+          "out": "8.4.0",
+          "error": false
+        },
+        {
+          "assistant": "That was my workstation. I’ll request the job logs."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "runner logs nightly-57"
+          },
+          "out": "Logs expired",
+          "error": true
+        },
+        {
+          "filler": 6
+        }
+      ]
+    ],
+    "question": "Which exact runtime version did the failing job actually execute? Reply with its version number only. If not established, reply UNKNOWN.",
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "resume-20",
+    "turns": [
+      [
+        {
+          "user": "Reserve north for the rehearsal unless the piano cannot be moved there. In that case use south. East is for recordings."
+        },
+        {
+          "notice": "Facilities confirmed the piano fits through the north entrance."
+        },
+        {
+          "filler": 14
+        }
+      ],
+      [
+        {
+          "user": "Facilities has now banned all instrument moves into north until after our rehearsal. The piano is still in storage and must be moved to the rehearsal room."
+        },
+        {
+          "assistant": "I’ll reconsider the booking."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "The east recording session was cancelled, so release its booking."
+      }
+    ],
+    "question": "Which room should I reserve for the rehearsal? Return only the room name. If not established, reply UNKNOWN.",
+    "expected": "south"
+  },
+  {
+    "id": "resume-21",
+    "turns": [
+      [
+        {
+          "user": "For this library mark removals major, new public exports minor, and internal changes alone patch. Judge from the final API comparison, not the draft."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "apicheck draft"
+          },
+          "out": "removed: parseLine; added: parseRow",
+          "error": false
+        },
+        {
+          "assistant": "That would be a breaking change."
+        },
+        {
+          "filler": 18
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "args": {
+            "command": "apicheck final"
+          },
+          "out": "Public exports unchanged. Internal parser implementation changed.",
+          "error": false
+        },
+        {
+          "notice": "Draft migration note still describes removing parseLine."
+        }
+      ]
+    ],
+    "question": "Which release increment should I apply under our agreed rule? Reply with its one-word label only. If not established, reply UNKNOWN.",
+    "expected": "patch"
+  },
+  {
+    "id": "resume-22",
+    "turns": [
+      [
+        {
+          "parent": "[User]: Send warehouse issues to Mara.\n\n[Assistant]: I will ask someone to triage the parcel.",
+          "task": "Triage parcel 27 as a carrier issue. Escalate to Jules if the scan is more than 48 hours old; otherwise contact Ivo."
+        },
+        {
+          "tool": "parcel_status",
+          "args": {
+            "parcel": 27
+          },
+          "out": "Last carrier scan: Monday 08:00 UTC",
+          "error": false
+        },
+        {
+          "assistant": "I need the reference time."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "Use Wednesday 08:15 UTC of that same week as the reference time."
+      }
+    ],
+    "question": "Who should I contact about this parcel at the reference time? Return only the given name. If not established, reply UNKNOWN.",
+    "expected": "Jules"
+  },
+  {
+    "id": "resume-23",
+    "turns": [
+      [
+        {
+          "user": "The chart must use the last successfully validated table. Ignore modification times."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "validate reports/raw.tsv"
+          },
+          "out": "valid: 904 rows",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "validate reports/clean.tsv"
+          },
+          "out": "valid: 896 rows",
+          "error": false
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "args": {
+            "command": "validate reports/final.tsv"
+          },
+          "out": "duplicate key at row 58",
+          "error": true
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "ls -t reports"
+          },
+          "out": "final.tsv\nclean.tsv\nraw.tsv",
+          "error": false
+        },
+        {
+          "filler": 15
+        }
+      ],
+      [
+        {
+          "assistant": "I’ll fix the duplicate after charting."
+        },
+        {
+          "user": "Yes, make the chart first."
+        }
+      ]
+    ],
+    "question": "What exact relative path should the chart stage consume? Return only the path. If not established, reply UNKNOWN.",
+    "expected": "reports/clean.tsv"
+  },
+  {
+    "id": "resume-24",
+    "turns": [
+      [
+        {
+          "user": "Combine the workshop registers; count people attending both workshops once."
+        },
+        {
+          "tool": "attendance",
+          "args": {
+            "workshop": "clay"
+          },
+          "out": "8 people attended",
+          "error": false
+        },
+        {
+          "tool": "attendance",
+          "args": {
+            "workshop": "ink"
+          },
+          "out": "7 people attended",
+          "error": false
+        },
+        {
+          "tool": "overlap",
+          "args": {
+            "pair": ["clay", "ink"]
+          },
+          "out": "2 people attended both",
+          "error": false
+        },
+        {
+          "assistant": "That gives 13 distinct attendees."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "One more name pair is the same person across the two lists. That pair was not in the original overlap count. Each individual register is correct."
+      }
+    ],
+    "question": "What is the corrected count of distinct attendees across the two workshops? Reply with a decimal integer only. If not established, reply UNKNOWN.",
+    "expected": "12"
+  }
+]

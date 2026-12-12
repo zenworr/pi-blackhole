@@ -1,169 +1,86 @@
 import { describe, it, expect } from "vitest";
-import { extractGoals } from "../src/extract/goals.js";
+import { extractGoals, MAX_GOALS } from "../src/extract/goals.js";
 import type { NormalizedBlock } from "../src/types.js";
 
-describe("extractGoals", () => {
-  it("returns empty for no blocks", () => {
-    expect(extractGoals([])).toEqual([]);
-  });
+const user = (text: string, sourceIndex?: number): NormalizedBlock => ({
+  kind: "user",
+  text,
+  sourceIndex,
+});
 
-  it("returns empty when no user blocks", () => {
-    const blocks: NormalizedBlock[] = [{ kind: "assistant", text: "hello" }];
-    expect(extractGoals(blocks)).toEqual([]);
+describe("extractGoals: attributed user turns", () => {
+  it("returns empty for no blocks", () => expect(extractGoals([])).toEqual([]));
+  it("ignores non-user sources", () =>
+    expect(
+      extractGoals([
+        { kind: "assistant", text: "hello" },
+        { kind: "context", text: "cancel" },
+      ]),
+    ).toEqual([]));
+  it("keeps a multiline request together with one source citation", () => {
+    expect(
+      extractGoals([user("Fix login bug\nCheck auth flow\nDo NOT implement a bypass", 0)]),
+    ).toEqual(["Fix login bug Check auth flow Do NOT implement a bypass (#0)"]);
   });
-
-  it("extracts first user message lines as goals", () => {
-    const blocks: NormalizedBlock[] = [{ kind: "user", text: "Fix login bug\nCheck auth flow" }];
-    const goals = extractGoals(blocks);
-    expect(goals).toEqual(["Fix login bug", "Check auth flow"]);
+  it("does not classify a discussion of alternatives as a scope change", () => {
+    expect(
+      extractGoals([user("Fix login", 3), user("What if we used tokens instead?", 9)]),
+    ).toEqual(["Fix login (#3)", "What if we used tokens instead? (#9)"]);
   });
-
-  it("takes up to 6 lines from first user block", () => {
-    const blocks: NormalizedBlock[] = [
-      {
-        kind: "user",
-        text: "fix the login bug\ncheck auth flow\nupdate the tests\nrefactor utils\nclean up",
-      },
-    ];
-    expect(extractGoals(blocks)).toHaveLength(5);
+  it("does not invent refs when global lookup failed", () =>
+    expect(extractGoals([user("stop")])).toEqual(["stop"]));
+  it("preserves corrections, confirmations and short referents in order", () => {
+    expect(extractGoals([user("¿Cuál?", 1), user("B", 5), user("回退", 7), user("ok", 9)])).toEqual(
+      ["¿Cuál? (#1)", "B (#5)", "回退 (#7)", "ok (#9)"],
+    );
   });
-
-  it("ignores subsequent user blocks", () => {
-    const blocks: NormalizedBlock[] = [
-      { kind: "user", text: "first goal" },
-      { kind: "assistant", text: "ok" },
-      { kind: "user", text: "second request" },
-    ];
-    expect(extractGoals(blocks)).toEqual(["first goal"]);
+  it("keeps a long follow-up despite heavy tool traffic", () => {
+    const tool: NormalizedBlock = { kind: "tool_call", name: "read", args: {} };
+    const task = "Evaluate the plan. ".repeat(22) + "Only send a draft.";
+    expect(
+      extractGoals([
+        user("Initial task"),
+        user(task, 42),
+        ...Array.from({ length: 2000 }, () => tool),
+      ]),
+    ).toEqual(["Initial task", task + " (#42)"]);
   });
-
-  it("detects scope change with explicit pivot keywords", () => {
-    const blocks: NormalizedBlock[] = [
-      { kind: "user", text: "Fix login bug" },
-      { kind: "assistant", text: "ok" },
-      {
-        kind: "user",
-        text: "Actually, instead let's refactor the auth module",
-      },
-    ];
-    const goals = extractGoals(blocks);
-    expect(goals).toContain("Fix login bug");
-    expect(goals).toContain("[Scope change]");
-    expect(goals.some((g) => g.includes("refactor"))).toBe(true);
-  });
-
-  it("detects scope change from new task statements", () => {
-    const blocks: NormalizedBlock[] = [
-      { kind: "user", text: "Fix login bug" },
-      { kind: "assistant", text: "done" },
-      { kind: "user", text: "Now implement the user registration flow" },
-    ];
-    const goals = extractGoals(blocks);
-    expect(goals).toContain("[Scope change]");
-  });
-
-  it("scope-change marker carries the ref of its bullets", () => {
-    const blocks: NormalizedBlock[] = [
-      { kind: "user", text: "Fix login bug", sourceIndex: 3 },
-      { kind: "assistant", text: "done", sourceIndex: 4 },
-      { kind: "user", text: "Change of plan, implement password reset", sourceIndex: 9 },
-    ];
-    const goals = extractGoals(blocks);
-    expect(goals).toContain("[Scope change] (#9)");
-    expect(goals).toContain("Change of plan, implement password reset (#9)");
-  });
-
-  it("keeps latest scope change only", () => {
-    const blocks: NormalizedBlock[] = [
-      { kind: "user", text: "Fix login bug" },
-      { kind: "assistant", text: "done" },
-      { kind: "user", text: "Actually, fix the signup page instead" },
-      { kind: "assistant", text: "ok" },
-      { kind: "user", text: "Change of plan, implement password reset" },
-    ];
-    const goals = extractGoals(blocks);
-    const scopeIdx = goals.indexOf("[Scope change]");
-    expect(goals[scopeIdx + 1]).toContain("password reset");
-  });
-
-  it("keeps the latest scope change when the first message contributes its maximum lines", () => {
-    const blocks: NormalizedBlock[] = [
-      {
-        kind: "user",
-        text: "fix login bug\ncheck auth flow\nupdate tests\nrefactor utils\nclean up logs\nadd metrics",
-      },
-      { kind: "assistant", text: "ok" },
-      {
-        kind: "user",
-        text: "Actually, instead let's refactor auth\nmigrate the database\nupdate the docs",
-      },
-    ];
-    const goals = extractGoals(blocks);
-    // The first block contributes at most 6 founding lines; with the 10-goal
-    // cap this fits, so the latest scope change is kept in full.
-    expect(goals.length).toBe(10);
-    expect(goals[0]).toBe("fix login bug");
-    expect(goals.slice(-4)).toEqual([
-      "[Scope change]",
-      "Actually, instead let's refactor auth",
-      "migrate the database",
-      "update the docs",
+  const turns = Array.from({ length: 20 }, (_, i) =>
+    user("Start " + i + " 世界".repeat(2000) + " Do not publish.", i),
+  );
+  it("retains the assignment and newest corrections when full", () => {
+    expect(extractGoals(turns).map((x) => x.match(/#(\d+)\)$/)?.[1])).toEqual([
+      "0",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15",
+      "16",
+      "17",
+      "18",
+      "19",
     ]);
   });
-  describe("long-first-message fallback", () => {
-    const longProse =
-      "Delegation stance: implement. Build everything yourself; read-only helpers are fine. "
-        .repeat(8)
-        .trim();
-
-    it("keeps a clipped goal from a single long prose line", () => {
-      const blocks: NormalizedBlock[] = [{ kind: "user", text: longProse, sourceIndex: 7 }];
-      const goals = extractGoals(blocks);
-      expect(goals).toHaveLength(1);
-      expect(goals[0]).toMatch(/^Delegation stance: implement\./);
-      expect(goals[0]).toMatch(/… \(#7\)$/);
-      expect(goals[0].length).toBeLessThanOrEqual(208);
-    });
-
-    it("does not add the fallback when the block has a short goal", () => {
-      const blocks: NormalizedBlock[] = [{ kind: "user", text: `${longProse}\nFix login bug` }];
-      expect(extractGoals(blocks)).toEqual(["Fix login bug"]);
-    });
-
-    it("rejects long code, path and unbroken data lines", () => {
-      const code = "const x = " + "a".repeat(1200) + ";";
-      const path = "https://example.com/" + "a".repeat(1200);
-      const blob = "A".repeat(1200);
-      for (const text of [code, path, blob]) {
-        expect(extractGoals([{ kind: "user", text }])).toEqual([]);
-      }
-    });
-
-    it("handles a long CJK-only line", () => {
-      const text = "需求：实现完整的登录流程。".repeat(30);
-      const goals = extractGoals([{ kind: "user", text }]);
-      expect(goals).toHaveLength(1);
-      expect(goals[0]).toMatch(/…$/);
-    });
-
-    it("does not add a fallback after a goal already exists", () => {
-      const blocks: NormalizedBlock[] = [
-        { kind: "user", text: "Fix login bug" },
-        { kind: "assistant", text: "ok" },
-        { kind: "user", text: longProse },
-      ];
-      expect(extractGoals(blocks)).toEqual(["Fix login bug"]);
-    });
+  it("bounds total characters including references", () =>
+    expect(extractGoals(turns).join("").length).toBeLessThanOrEqual(2000));
+  it("keeps both ends and marks omissions", () =>
+    expect(extractGoals(turns)).toEqual(
+      Array.from({ length: MAX_GOALS }, () =>
+        expect.stringMatching(/^Start .*….*Do not publish\. \(#\d+\)$/),
+      ),
+    ));
+  it("returns unused shares to a longer assignment", () => {
+    const task = "Deliver a plan. ".repeat(75).trim();
+    expect(extractGoals([user(task), ...Array.from({ length: 9 }, () => user("next"))])[0]).toBe(
+      task,
+    );
   });
-
-  it("skips noise short user messages as goals", () => {
-    const blocks: NormalizedBlock[] = [
-      { kind: "user", text: "ok" },
-      { kind: "assistant", text: "hello" },
-      { kind: "user", text: "Fix the authentication module" },
-    ];
-    const goals = extractGoals(blocks);
-    expect(goals[0]).toContain("Fix the authentication");
-    expect(goals.some((g) => g === "ok")).toBe(false);
+  it("does not drop a complete word at the start of the suffix", () => {
+    // 2,000 - 5 for the gap - 997 for the prefix leaves a 998-character suffix.
+    const tail = "Never release " + "x".repeat(984);
+    expect(extractGoals([user("x".repeat(1100) + " " + tail)])[0]).toContain(" […] Never release ");
   });
+  it("does not split supplementary characters", () =>
+    expect(extractGoals([user("𠮷".repeat(2001), 4)]).join("")).not.toMatch(/[\uD800-\uDFFF]/u));
 });

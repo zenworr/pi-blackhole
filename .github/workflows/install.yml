@@ -25,4 +25,4 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --prod --config.auto-install-peers=false --config.strict-peer-dependencies=false --config.strict-dep-builds=false
-      - run: node -e "if (!require('node:fs').existsSync('dist/index.js')) process.exit(1)"
+      - run: node -e "for (const name of ['index.js', 'recall-worker.mjs']) if (!require('node:fs').existsSync('dist/' + name)) process.exit(1)"

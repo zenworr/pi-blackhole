@@ -4,9 +4,11 @@
  * Version 1 is the existing rewrite format. Version 2 stores one immutable
  * append segment plus the current mutable recall/OM suffix.
  */
+import type { HandoffState } from "./core/summarize.js";
 import type { RetainedToolOutputProjection } from "./core/tool-output-budget.js";
 
 export interface PiVccCompactionDetailsV1 {
+  handoff?: HandoffState;
   compactor: "blackhole";
   version: 1;
   sections: string[];
@@ -41,6 +43,7 @@ export interface PiVccSegment {
 }
 
 export interface PiVccCompactionDetailsV2 {
+  handoff?: HandoffState;
   compactor: "blackhole";
   version: 2;
   summaryMode: "append";

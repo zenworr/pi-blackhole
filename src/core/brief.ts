@@ -2,6 +2,9 @@ import type { NormalizedBlock } from "../types";
 import { clip, firstLine } from "./content";
 import { extractPath } from "./tool-args";
 import { collapseSkillText } from "./skill-collapse";
+import { pairToolCalls } from "../extract/tool-evidence.js";
+import { nestedSummary, opaqueBatch } from "../extract/outcomes.js";
+import { SENSITIVE } from "./sanitize.js";
 import { isWordSegment, wordSegments } from "./segment.js";
 
 const TRUNCATE_USER = 256;
@@ -197,7 +200,7 @@ const toolOneLiner = (name: string, args: Record<string, unknown>): string => {
   if (path) return `* ${name} "${path}"`;
   if (name === "bash" || name === "Bash") {
     const raw = (args.command ?? args.description ?? "") as string;
-    const cmd = compressBash(raw);
+    const cmd = SENSITIVE.test(raw) ? "[sensitive command omitted]" : compressBash(raw);
     return `* ${name} "${cmd}"`;
   }
   if (typeof args.query === "string") {
@@ -227,7 +230,25 @@ export interface TranscriptEntry {
 /**
  * Build BriefLine sections from NormalizedBlocks.
  */
+function contextExcerpt(text: string): string {
+  // Preserve the actual outcome and lookup information rather than spending the
+  // transcript window on transport XML, usage fields or a duplicate preview.
+  if (text.startsWith("[Custom: subagent-notification]") && text.includes("<task-notification>")) {
+    const field = (tag: string) => text.split(`<${tag}>`, 2)[1]?.split(`</${tag}>`, 1)[0]?.trim();
+    const id = field("task-id"),
+      summary = field("summary"),
+      result = field("result"),
+      file = field("output-file");
+    if (id && summary && result) {
+      const value = result.replace(/\s+/gu, " ");
+      return `[Worker ${clip(id, 64)}] ${clip(summary, 120)}: ${value.length > 340 ? clip(value, 339) + "…" : value}${file ? " (transcript: " + clip(file, 200) + ")" : ""}`;
+    }
+  }
+  return truncateTokens(text, TRUNCATE_USER);
+}
+
 export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
+  const { byCall } = pairToolCalls(blocks);
   const sections: BriefLine[] = [];
   let lastHeader = "";
 
@@ -243,7 +264,10 @@ export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
   for (const b of blocks) {
     switch (b.kind) {
       case "context": {
-        push("[context]", truncateTokens(b.text, TRUNCATE_USER));
+        push(
+          "[context]",
+          contextExcerpt(b.text) + (b.sourceIndex == null ? "" : ` (#${b.sourceIndex})`),
+        );
         break;
       }
       case "user": {
@@ -257,12 +281,14 @@ export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
         break;
       }
       case "bash": {
-        const cmd = compressBash(b.command);
+        const cmd = SENSITIVE.test(b.command)
+          ? "[sensitive command omitted]"
+          : compressBash(b.command);
         const ref = b.sourceIndex != null ? ` (#${b.sourceIndex})` : "";
         if (cmd) {
-          push("[user]", `$ ${cmd}${ref}`);
+          push("[context]", `Shell: $ ${cmd}${ref}`);
         }
-        lastHeader = "[user]";
+        lastHeader = "[context]";
         break;
       }
       case "assistant": {
@@ -284,13 +310,18 @@ export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
         // Skip malformed tool calls from streaming providers (empty name / fragmented args).
         if (!b.name || b.name.trim() === "") break;
         const ref = b.sourceIndex != null ? ` (#${b.sourceIndex})` : "";
-        const summary = toolOneLiner(b.name, b.args) + ref;
+        const nested = byCall.get(b)?.nestedCalls;
+        const summary =
+          toolOneLiner(b.name, b.args) + (nested ? ` [${nestedSummary(nested)}]` : "") + ref;
         push("[assistant]", summary);
         break;
       }
       case "tool_result": {
         if (b.isError) {
-          const body = firstLine(b.text, 150);
+          const body =
+            opaqueBatch(b.nestedCalls) || SENSITIVE.test(b.text)
+              ? "[sensitive output omitted]"
+              : firstLine(b.text, 150);
           // Drop empty/placeholder error bodies — keep the line only if it carries info.
           if (!body || body === "(no output)") break;
           const ref = b.sourceIndex != null ? ` (#${b.sourceIndex})` : "";

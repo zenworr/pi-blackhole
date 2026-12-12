@@ -5,8 +5,7 @@
  * blackhole's pipeline:
  *  - operates on `Message[]` (pi-ai) instead of SessionEntry[], so it runs on
  *    the raw pre-conversion messages already available at compaction time;
- *  - the bash shell tokenizer/parser, rp/rp_exec parsing, no-op edit
- *    suppression, move redirects and path normalization are kept verbatim;
+ *  - shared tool pairing and shell lexing for raw and normalized calls;
  *  - anchor-based edit tools (pi-hashline-edit-pro `replace`/`insert`) carry no
  *    path in their arguments — the resolved path is recovered from the tool
  *    result text ("Successfully replaced in <path>.", "Successfully wrote N
@@ -17,7 +16,12 @@
  * Runs only during compaction (via buildSections), never per tool call.
  */
 import path from "node:path";
+import { homedir } from "node:os";
 
+import { textOf } from "../core/content.js";
+import { pairToolCalls, nestedToolCalls, toolIdentity } from "./tool-evidence.js";
+import { shellSegments } from "./shell-evidence.js";
+import type { NormalizedBlock } from "../types.js";
 import type { Message } from "@earendil-works/pi-ai";
 
 export type FileTouchOperation = "read" | "write" | "edit" | "move" | "delete";
@@ -30,20 +34,9 @@ export interface FilesTouchedEntry {
   lastTimestamp: number;
 }
 
-type FileMove = {
-  from: string;
-  to: string;
-};
-
 type FileTrackingAction =
   | { kind: "touch"; path: string; operation: FileTouchOperation }
   | { kind: "move"; from: string; to: string };
-
-type TrackedTouchRecord = {
-  path: string;
-  operation: FileTouchOperation;
-  timestamp: number;
-};
 
 type ParsedRootPrefixedPath = {
   root: string;
@@ -249,125 +242,24 @@ function buildRootMappings(paths: string[], currentRoot: RootInfo | null): Map<s
   return mappings;
 }
 
-function isWithinPath(filePath: string, rootPath: string): boolean {
-  return filePath === rootPath || filePath.startsWith(`${rootPath}/`);
-}
-
-function findRootForAbsolutePath(
-  absolutePath: string,
-  rootMappings: Map<string, string>,
-): { root: string; relativePath: string } | null {
-  const normalizedAbsolutePath = normalizeAbsolutePath(absolutePath);
-  let bestMatch: { root: string; relativePath: string; rootPathLength: number } | null = null;
-
-  for (const [root, rootPath] of rootMappings) {
-    if (!isWithinPath(normalizedAbsolutePath, rootPath) || normalizedAbsolutePath === rootPath) {
-      continue;
-    }
-
-    const relativePath = normalizedAbsolutePath.slice(rootPath.length + 1);
-    if (!relativePath) {
-      continue;
-    }
-
-    if (!bestMatch || rootPath.length > bestMatch.rootPathLength) {
-      bestMatch = { root, relativePath, rootPathLength: rootPath.length };
-    }
-  }
-
-  return bestMatch ? { root: bestMatch.root, relativePath: bestMatch.relativePath } : null;
-}
-
-function normalizeTrackedPath(
-  pathValue: string,
-  rootMappings: Map<string, string>,
-  currentRoot: RootInfo | null,
-  sortedRootKeys?: string[],
-): string {
-  const strippedPath = stripReadSliceSuffix(pathValue.trim());
-  if (!strippedPath) {
-    return "";
-  }
-
-  const rootPrefixed = parseRootPrefixedPath(strippedPath);
-  if (rootPrefixed) {
-    return `${rootPrefixed.root}:${rootPrefixed.relativePath}`;
-  }
-
-  if (isAbsolutePath(strippedPath)) {
-    const rooted = findRootForAbsolutePath(strippedPath, rootMappings);
-    return rooted ? `${rooted.root}:${rooted.relativePath}` : normalizeAbsolutePath(strippedPath);
-  }
-
-  let relativePath = strippedPath;
-  if (
-    currentRoot &&
-    (relativePath === currentRoot.name || relativePath.startsWith(`${currentRoot.name}/`))
-  ) {
-    relativePath =
-      relativePath === currentRoot.name ? "" : relativePath.slice(currentRoot.name.length + 1);
-  }
-
-  const normalizedRelativePath = normalizeRelativePath(relativePath);
-  if (!normalizedRelativePath) {
-    return currentRoot?.absolutePath ?? "";
-  }
-
-  const keys =
-    sortedRootKeys ?? [...rootMappings.keys()].sort((left, right) => right.length - left.length);
-  const rootedRelative = keys.find((root) => normalizedRelativePath.startsWith(`${root}/`));
-  if (rootedRelative) {
-    return `${rootedRelative}:${normalizedRelativePath.slice(rootedRelative.length + 1)}`;
-  }
-
-  return currentRoot ? `${currentRoot.name}:${normalizedRelativePath}` : normalizedRelativePath;
-}
-
-function resolveCanonicalPath(
-  canonicalPath: string,
+function canonicalPath(
+  value: string,
   rootMappings: Map<string, string>,
   currentRoot: RootInfo | null,
 ): string {
-  if (!canonicalPath) {
-    return canonicalPath;
+  const p = stripReadSliceSuffix(value.trim());
+  if (!p || /[\r\n]/.test(p)) return "";
+  if (isAbsolutePath(p)) return normalizeAbsolutePath(p);
+  // Ordinary relative paths start at cwd even if their first component
+  // has the same name as cwd. Only root:relative references use aliases.
+  const ref = parseRootPrefixedPath(p);
+  if (ref) {
+    const root = rootMappings.get(ref.root);
+    return root ? normalizeAbsolutePath(root + "/" + ref.relativePath) : p;
   }
-
-  if (isAbsolutePath(canonicalPath)) {
-    return normalizeAbsolutePath(canonicalPath);
-  }
-
-  const rootPrefixed = parseRootPrefixedPath(canonicalPath);
-  if (rootPrefixed) {
-    const rootPath =
-      rootMappings.get(rootPrefixed.root) ??
-      (currentRoot?.name === rootPrefixed.root ? currentRoot.absolutePath : null);
-    if (!rootPath) {
-      return canonicalPath;
-    }
-
-    return `${rootPath}/${rootPrefixed.relativePath}`;
-  }
-
-  const normalizedRelativePath = normalizeRelativePath(canonicalPath);
-  if (!normalizedRelativePath) {
-    return currentRoot?.absolutePath ?? canonicalPath;
-  }
-
   return currentRoot
-    ? `${currentRoot.absolutePath}/${normalizedRelativePath}`
-    : normalizedRelativePath;
-}
-
-function resolveMoveRedirect(pathValue: string, redirects: Map<string, string>): string {
-  let current = pathValue;
-  const seen = new Set<string>();
-
-  while (redirects.has(current) && !seen.has(current)) {
-    seen.add(current);
-    current = redirects.get(current) ?? current;
-  }
-
-  return current;
+    ? normalizeAbsolutePath(currentRoot.absolutePath + "/" + p)
+    : normalizeRelativePath(p);
 }
 
 function extractJsonObject(text: string, prefix: string): Record<string, unknown> | null {
@@ -463,117 +355,6 @@ function extractReadPathFromCliCommand(cmd: string): string | null {
   return null;
 }
 
-function tokenizeShellCommand(cmd: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-
-  const flush = () => {
-    if (current) {
-      tokens.push(current);
-      current = "";
-    }
-  };
-
-  for (let index = 0; index < cmd.length; index += 1) {
-    const char = cmd[index];
-    const next = cmd[index + 1] ?? "";
-
-    if (escaped) {
-      current += char;
-      escaped = false;
-      continue;
-    }
-
-    if (quote) {
-      if (quote === '"' && char === "\\") {
-        escaped = true;
-        continue;
-      }
-
-      if (char === quote) {
-        quote = null;
-        continue;
-      }
-
-      current += char;
-      continue;
-    }
-
-    if (char === "\\") {
-      escaped = true;
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      quote = char;
-      continue;
-    }
-
-    if (char === "\r" || char === "\n") {
-      flush();
-      tokens.push(";");
-      if (char === "\r" && next === "\n") {
-        index += 1;
-      }
-      continue;
-    }
-
-    if (/\s/.test(char)) {
-      flush();
-      continue;
-    }
-
-    if (char === ";") {
-      flush();
-      tokens.push(char);
-      continue;
-    }
-
-    if ((char === "&" || char === "|") && next === char) {
-      flush();
-      tokens.push(char + next);
-      index += 1;
-      continue;
-    }
-
-    if (char === "&" || char === "|") {
-      flush();
-      tokens.push(char);
-      continue;
-    }
-
-    current += char;
-  }
-
-  flush();
-  return tokens;
-}
-
-function splitShellCommands(cmd: string): string[][] {
-  const commands: string[][] = [];
-  let current: string[] = [];
-
-  for (const token of tokenizeShellCommand(cmd)) {
-    if (token === ";" || token === "&&" || token === "||" || token === "|" || token === "&") {
-      if (current.length > 0) {
-        commands.push(current);
-        current = [];
-      }
-      continue;
-    }
-
-    current.push(token);
-  }
-
-  if (current.length > 0) {
-    commands.push(current);
-  }
-
-  return commands;
-}
-
 function stripShellCommandWrappers(tokens: string[]): string[] {
   let current = [...tokens];
 
@@ -650,11 +431,22 @@ function extractHeadTailReadOperands(tokens: string[]): string[] {
 }
 
 function isIgnoredRedirectTarget(value: string): boolean {
-  return value === "/dev/null" || value === "/dev/stderr" || value === "/dev/stdout";
+  return (
+    /^&(?:\d+|-)$/.test(value) ||
+    value === "/dev/null" ||
+    value === "/dev/stderr" ||
+    value === "/dev/stdout"
+  );
 }
 
 function isLiteralShellPathOperand(value: string): boolean {
-  return !/[`$]/.test(value) && !value.startsWith("<(") && !value.startsWith(">(");
+  return (
+    !!value &&
+    value !== "-" &&
+    !value.startsWith("~") &&
+    !/[`$*?{}[\]<>\r\n]/.test(value) &&
+    !value.includes("://")
+  );
 }
 
 function pushShellTouch(
@@ -662,13 +454,21 @@ function pushShellTouch(
   pathValue: string,
   operation: FileTouchOperation,
 ): void {
-  if (isLiteralShellPathOperand(pathValue)) {
+  if (
+    isLiteralShellPathOperand(pathValue) &&
+    !isIgnoredRedirectTarget(pathValue) &&
+    !/^(?:\.{1,2}|.*\/)$/.test(pathValue)
+  ) {
     actions.push({ kind: "touch", path: pathValue, operation });
   }
 }
 
 function pushShellMove(actions: FileTrackingAction[], from: string, to: string): void {
-  if (isLiteralShellPathOperand(from) && isLiteralShellPathOperand(to)) {
+  if (
+    isLiteralShellPathOperand(from) &&
+    isLiteralShellPathOperand(to) &&
+    !/^(?:\.{1,2}|.*\/)$/.test(to)
+  ) {
     actions.push({ kind: "move", from, to });
   }
 }
@@ -718,14 +518,6 @@ function extractRedirectWriteTargets(tokens: string[], actions: FileTrackingActi
   }
 }
 
-function looksLikeSedExpression(value: string): boolean {
-  return (
-    /^[sy]([^A-Za-z0-9\s]).*?\1.*?\1/.test(value) ||
-    /^\/.+\//.test(value) ||
-    /^\d+[,\d]*[acdipqs]?$/.test(value)
-  );
-}
-
 function stripRedirectTokens(tokens: string[]): string[] {
   const result: string[] = [];
 
@@ -766,162 +558,195 @@ function stripRedirectTokens(tokens: string[]): string[] {
   return result;
 }
 
-function stripHeredocBodies(cmd: string): string {
-  const lines = cmd.split("\n");
-  const result: string[] = [];
-  let terminator: string | null = null;
-  let justClosedHeredoc = false;
-
-  for (const line of lines) {
-    if (terminator !== null) {
-      if (line.trim() === terminator) {
-        terminator = null;
-        justClosedHeredoc = true;
-      }
-      continue;
-    }
-
-    const match = line.match(/<<-?\s*(?:['"]([\w]+)['"]|([\w]+))/);
-    if (match) {
-      terminator = match.at(1) ?? match.at(2) ?? null;
-    }
-
-    if (justClosedHeredoc) {
-      result.push("; " + line);
-      justClosedHeredoc = false;
-    } else {
-      result.push(line);
-    }
-  }
-
-  return result.join("\n");
-}
-
 function parseBashActions(cmd: string): FileTrackingAction[] {
   const actions: FileTrackingAction[] = [];
-
-  for (const tokens of splitShellCommands(stripHeredocBodies(cmd))) {
-    extractRedirectWriteTargets(tokens, actions);
-
+  const segments = shellSegments(cmd);
+  // A zero exit says nothing about either side of ||, a background
+  // process, or conditional branches. Don't guess which actions ran.
+  if (
+    segments.some(
+      ({ after, words }) =>
+        after === "||" ||
+        after === "&" ||
+        after === "(" ||
+        after === ")" ||
+        /^(if|do|then|else|while|for|case|until|!)$/.test(words[0]),
+    )
+  )
+    return [];
+  let base = "";
+  let pipefail = false;
+  let errexit = false;
+  for (const [i, { words: tokens, after }] of segments.entries()) {
     const command = stripShellCommandWrappers(stripRedirectTokens(tokens));
-    if (command.length === 0) {
+    if (command[0] === "set") {
+      pipefail = command.includes("pipefail") && !command.includes("+o");
+      errexit =
+        command.some((flag) => /^-[a-z]*e[a-z]*$/.test(flag)) ||
+        (command.includes("errexit") && !command.includes("+o"));
+    }
+    if (command[0] === "pushd" || command[0] === "popd") return [];
+    if (command[0] === "cd") {
+      if (after !== "&&" && !(after === ";" && errexit)) return [];
+      // Even with errexit, a failed cd on the left of && need not abort.
+      // A subsequent independent command could run in the old directory.
+      if (after === "&&" && segments.slice(i + 1, -1).some((s) => s.after === ";")) return [];
+      const dir = command[1] === "--" ? command[2] : command[1];
+      if (!dir || !isLiteralShellPathOperand(dir)) return [];
+      base = isAbsolutePath(dir) ? dir : path.posix.join(base, dir);
       continue;
     }
-
-    if (command[0] === "git" && command[1] === "mv") {
-      const operands = extractShellOperands(command.slice(2));
-      if (operands.length === 2) {
-        pushShellMove(actions, operands[0], operands[1]);
-      }
+    // A following independent command may mask the preceding failure.
+    if (i < segments.length - 1 && after === ";" && !errexit) {
+      actions.length = 0;
       continue;
     }
-
-    if (command[0] === "git" && command[1] === "rm") {
-      for (const operand of extractShellOperands(command.slice(2))) {
-        pushShellTouch(actions, operand, "delete");
-      }
-      continue;
-    }
-
-    if (command[0] === "mv") {
-      const operands = extractShellOperands(command.slice(1));
-      if (operands.length === 2) {
-        pushShellMove(actions, operands[0], operands[1]);
-      }
-      continue;
-    }
-
-    if (
-      command[0] === "rm" ||
-      command[0] === "trash" ||
-      command[0] === "trash-put" ||
-      command[0] === "unlink"
-    ) {
-      for (const operand of extractShellOperands(command.slice(1))) {
-        pushShellTouch(actions, operand, "delete");
-      }
-      continue;
-    }
-
-    if (command[0] === "sed") {
-      if (command.some((t) => /^-[a-z]*i/.test(t))) {
-        const hasExplicitExpr = command.some((t) => t === "-e" || t === "-f");
-        const operands = extractShellOperands(command.slice(1));
-        const fileOperands = hasExplicitExpr ? operands : operands.slice(1);
-        for (const operand of fileOperands) {
-          if (!looksLikeSedExpression(operand)) {
-            pushShellTouch(actions, operand, "edit");
-          }
-        }
-      }
-      continue;
-    }
-
-    if (command[0] === "cp" || command[0] === "rsync") {
-      const operands = extractShellOperands(command.slice(1));
-      if (operands.length >= 2) {
-        pushShellTouch(actions, operands[operands.length - 1], "write");
-      }
-      continue;
-    }
-
-    if (command[0] === "tee") {
-      for (const operand of extractShellOperands(command.slice(1))) {
-        pushShellTouch(actions, operand, "write");
-      }
-      continue;
-    }
-
-    if (command[0] === "touch") {
-      for (const operand of extractShellOperands(command.slice(1))) {
-        pushShellTouch(actions, operand, "write");
-      }
-      continue;
-    }
-
-    if (command[0] === "patch") {
-      const operands = extractShellOperands(command.slice(1));
-      if (operands.length >= 1) {
-        pushShellTouch(actions, operands[0], "edit");
-      }
-      continue;
-    }
-
-    if (command[0] === "curl") {
-      for (let i = 1; i < command.length; i++) {
-        if ((command[i] === "-o" || command[i] === "--output") && i + 1 < command.length) {
-          pushShellTouch(actions, command[i + 1], "write");
-          break;
-        }
-      }
-      continue;
-    }
-
-    if (command[0] === "wget") {
-      for (let i = 1; i < command.length; i++) {
-        if ((command[i] === "-O" || command[i] === "--output-document") && i + 1 < command.length) {
-          pushShellTouch(actions, command[i + 1], "write");
-          break;
-        }
-      }
-      continue;
-    }
-
-    if (command[0] === "cat") {
-      for (const operand of extractShellOperands(command.slice(1))) {
-        pushShellTouch(actions, operand, "read");
-      }
-      continue;
-    }
-
-    if (command[0] === "head" || command[0] === "tail") {
-      for (const operand of extractHeadTailReadOperands(command.slice(1))) {
-        pushShellTouch(actions, operand, "read");
-      }
-      continue;
+    // Without pipefail, a successful consumer says nothing about a producer.
+    if (after === "|" && !pipefail) continue;
+    const resolve = (p: string) => (base && !isAbsolutePath(p) ? path.posix.join(base, p) : p);
+    for (const action of segmentActions(tokens, command)) {
+      actions.push(
+        action.kind === "move"
+          ? { kind: "move", from: resolve(action.from), to: resolve(action.to) }
+          : { ...action, path: resolve(action.path) },
+      );
     }
   }
+  return actions;
+}
 
+function segmentActions(tokens: string[], command: string[]): FileTrackingAction[] {
+  const actions: FileTrackingAction[] = [];
+  extractRedirectWriteTargets(tokens, actions);
+  if (
+    command.includes("--dry-run") ||
+    command.includes("--no-clobber") ||
+    (command[0] === "git" && command.includes("--cached")) ||
+    (["git", "cp", "mv", "rsync"].includes(command[0]) &&
+      command.some((t) => /^-[a-z]*n[a-z]*$/i.test(t)))
+  )
+    return actions;
+  if (command[0] === "git" && command[1] === "mv") {
+    const operands = extractShellOperands(command.slice(2));
+    if (operands.length === 2) {
+      pushShellMove(actions, operands[0], operands[1]);
+    }
+    return actions;
+  }
+
+  if (command[0] === "git" && command[1] === "rm") {
+    for (const operand of extractShellOperands(command.slice(2))) {
+      pushShellTouch(actions, operand, "delete");
+    }
+    return actions;
+  }
+
+  if (command[0] === "mv") {
+    const operands = extractShellOperands(command.slice(1));
+    if (operands.length === 2) {
+      pushShellMove(actions, operands[0], operands[1]);
+    }
+    return actions;
+  }
+
+  if (
+    command[0] === "rm" ||
+    command[0] === "trash" ||
+    command[0] === "trash-put" ||
+    command[0] === "unlink"
+  ) {
+    for (const operand of extractShellOperands(command.slice(1))) {
+      pushShellTouch(actions, operand, "delete");
+    }
+    return actions;
+  }
+
+  if (command[0] === "sed") {
+    if (command.some((t) => /^-[a-z]*i/.test(t))) {
+      const files: string[] = [];
+      let hasScript = false;
+      for (let i = 1; i < command.length; i++) {
+        const arg = command[i];
+        if (["-e", "-f", "--expression", "--file"].includes(arg)) {
+          hasScript = true;
+          i++;
+        } else if (/^(-[ef].+|--(?:expression|file)=)/.test(arg)) hasScript = true;
+        else if (!arg.startsWith("-")) {
+          if (hasScript) files.push(arg);
+          hasScript = true;
+        }
+      }
+      for (const file of files) pushShellTouch(actions, file, "edit");
+    }
+    return actions;
+  }
+
+  if (command[0] === "cp" || command[0] === "rsync") {
+    const operands = extractShellOperands(command.slice(1));
+    if (operands.length >= 2) {
+      pushShellTouch(actions, operands[operands.length - 1], "write");
+    }
+    return actions;
+  }
+
+  if (command[0] === "tee") {
+    for (const operand of extractShellOperands(command.slice(1))) {
+      pushShellTouch(actions, operand, "write");
+    }
+    return actions;
+  }
+
+  if (command[0] === "touch") {
+    if (command.includes("-c") || command.includes("--no-create")) return actions;
+    for (let i = 1; i < command.length; i++) {
+      const token = command[i];
+      if (["-r", "-d", "-t", "--date", "--reference"].includes(token)) i++;
+      else if (!token.startsWith("-")) pushShellTouch(actions, token, "write");
+    }
+    return actions;
+  }
+
+  if (command[0] === "patch") {
+    const operands = extractShellOperands(command.slice(1));
+    if (operands.length >= 1) {
+      pushShellTouch(actions, operands[0], "edit");
+    }
+    return actions;
+  }
+
+  if (command[0] === "curl") {
+    for (let i = 1; i < command.length; i++) {
+      if ((command[i] === "-o" || command[i] === "--output") && i + 1 < command.length) {
+        pushShellTouch(actions, command[i + 1], "write");
+        break;
+      }
+    }
+    return actions;
+  }
+
+  if (command[0] === "wget") {
+    for (let i = 1; i < command.length; i++) {
+      if ((command[i] === "-O" || command[i] === "--output-document") && i + 1 < command.length) {
+        pushShellTouch(actions, command[i + 1], "write");
+        break;
+      }
+    }
+    return actions;
+  }
+
+  if (command[0] === "cat") {
+    for (const operand of extractShellOperands(command.slice(1))) {
+      pushShellTouch(actions, operand, "read");
+    }
+    return actions;
+  }
+
+  if (command[0] === "head" || command[0] === "tail") {
+    for (const operand of extractHeadTailReadOperands(command.slice(1))) {
+      pushShellTouch(actions, operand, "read");
+    }
+    return actions;
+  }
   return actions;
 }
 
@@ -1009,7 +834,7 @@ function parseRpExecActions(cmd: string): FileTrackingAction[] {
     }
   }
 
-  for (const command of splitShellCommands(normalized)) {
+  for (const { words: command } of shellSegments(normalized)) {
     if (command[0] !== "file") {
       continue;
     }
@@ -1037,11 +862,38 @@ function parseRpExecActions(cmd: string): FileTrackingAction[] {
   return actions;
 }
 
+const PATH_TOOLS = new Map<string, FileTouchOperation>([
+  ["read", "read"],
+  ["Read", "read"],
+  ["read_file", "read"],
+  ["view", "read"],
+  ["View", "read"],
+  ["edit", "edit"],
+  ["Edit", "edit"],
+  ["MultiEdit", "edit"],
+  ["edit_file", "edit"],
+  ["write", "write"],
+  ["Write", "write"],
+  ["write_file", "write"],
+]);
+
 function getTrackedToolActions(name: string, args: Record<string, unknown>): FileTrackingAction[] {
   const pathLikeArg = firstDefinedString(args.path, args.file_path, args.filePath, args.file);
-
-  if ((name === "read" || name === "write" || name === "edit") && pathLikeArg) {
-    return [{ kind: "touch", path: pathLikeArg, operation: name }];
+  const operation = PATH_TOOLS.get(name);
+  if (operation && pathLikeArg) {
+    const cleaned = pathLikeArg
+      .trim()
+      .replace(/^(["'])(.*)\1$/, "$2")
+      .replace(/(?:#L\d+(?:C\d+)?|:\d+(?:[:-]\d+)?)$/i, "");
+    // Pi native paths accept @ references and home-relative operands.
+    const operand = /^(read|write|edit)$/.test(name) ? cleaned.replace(/^@/, "") : cleaned;
+    return [
+      {
+        kind: "touch",
+        path: operand.startsWith("~/") ? path.join(homedir(), operand.slice(2)) : operand,
+        operation,
+      },
+    ];
   }
 
   if (name === "rp") {
@@ -1107,15 +959,15 @@ function getTrackedToolActions(name: string, args: Record<string, unknown>): Fil
  */
 const RESULT_TOUCH_PATTERNS: Array<{ re: RegExp; op: FileTouchOperation }> = [
   {
-    re: /\bSuccessfully replaced (?:\d+ block\(s\) )?in (\S+?)(?:\.\s|\.$|\s|$)/,
+    re: /^Successfully replaced (?:\d+ block\(s\) )?in (.+?)(?:\. Added |\.?$)/m,
     op: "edit",
   },
   {
-    re: /\bSuccessfully inserted[^\n]*?\bin (\S+?)(?:\.\s|\.$|\s|$)/,
+    re: /^Successfully inserted[^\n]*?\bin (.+?)(?:\. Added |\.?$)/m,
     op: "edit",
   },
   {
-    re: /\bSuccessfully wrote (?:\d+ bytes )?to (\S+?)(?:\.\s|\.$|\s|$)/,
+    re: /^Successfully wrote (?:\d+ bytes )?to (.+?)\.?$/m,
     op: "write",
   },
 ];
@@ -1139,45 +991,6 @@ function extractTouchActionsFromResultText(toolName: string, text: string): File
   return [];
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (typeof content === "string") {
-    return content;
-  }
-
-  if (!Array.isArray(content)) {
-    return "";
-  }
-
-  return content
-    .map((block) => {
-      if (typeof block === "string") {
-        return block;
-      }
-      if (!block || typeof block !== "object") {
-        return "";
-      }
-
-      return typeof (block as { text?: unknown }).text === "string"
-        ? (block as { text: string }).text
-        : "";
-    })
-    .filter(Boolean)
-    .join("\n");
-}
-
-function getToolCallId(value: unknown): string | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-
-  return firstDefinedString(
-    (value as { id?: unknown }).id,
-    (value as { toolCallId?: unknown }).toolCallId,
-    (value as { tool_call_id?: unknown }).tool_call_id,
-    (value as { tool_use_id?: unknown }).tool_use_id,
-  );
-}
-
 /**
  * No-op edit detection — extended with the real-world pi / hashline result
  * shapes ("No changes made to <path>.", "Classification: noop").
@@ -1185,183 +998,113 @@ function getToolCallId(value: unknown): string | null {
 const NOOP_EDIT_RE =
   /applied:\s*0|no changes applied|no changes made|nothing to (?:do|change)|classification:\s*noop/i;
 
-/**
- * Collect the files touched (read/written/edited/moved/deleted) across the
- * given session messages. Pure — no filesystem access.
- *
- * `cwd` enables merging of relative and absolute references to the same file.
- */
-export function collectFilesTouched(messages: Message[], cwd?: string | null): FilesTouchedEntry[] {
-  const toolCalls = new Map<string, FileTrackingAction[]>();
-
-  for (const msg of messages) {
-    if (msg.role !== "assistant" || !Array.isArray(msg.content)) {
+/** Collect only successful actions. Unlike a direct call, a nested call
+ * carries its own status on the result; even a failing parent can have
+ * completed real edits before throwing. */
+export function collectBlockTouches(
+  blocks: NormalizedBlock[],
+  cwd?: string | null,
+  messages?: Message[],
+): FilesTouchedEntry[] {
+  const { byResult } = pairToolCalls(blocks);
+  const actions: { action: FileTrackingAction; timestamp: number }[] = [];
+  for (const [index, b] of blocks.entries()) {
+    if (b.kind !== "bash" && b.kind !== "tool_result") continue;
+    const timestamp =
+      (b.sourceIndex != null ? messages?.[b.sourceIndex]?.timestamp : undefined) ?? index;
+    const add = (items: FileTrackingAction[]) => {
+      for (const action of items) actions.push({ action, timestamp });
+    };
+    if (b.kind === "bash") {
+      if (b.exitCode === 0) add(parseBashActions(b.command));
       continue;
     }
-
-    for (const block of msg.content) {
-      if (typeof block !== "object" || (block as { type?: unknown }).type !== "toolCall") {
-        continue;
-      }
-
-      const toolCallId = getToolCallId(block);
-      const toolName =
-        typeof (block as { name?: unknown }).name === "string"
-          ? (block as { name: string }).name
-          : "";
-      const args = (block as { arguments?: unknown }).arguments;
-      const argObject =
-        args && typeof args === "object" && !Array.isArray(args)
-          ? (args as Record<string, unknown>)
-          : {};
-      if (!toolCallId || !toolName) {
-        continue;
-      }
-
-      const actions = getTrackedToolActions(toolName, argObject);
-      if (actions.length > 0) {
-        toolCalls.set(toolCallId, actions);
-      }
+    for (const nested of b.nestedCalls?.calls ?? []) {
+      if (nested.status === "ok" && nested.arguments)
+        add(getTrackedToolActions(nested.name, nested.arguments));
     }
-  }
-
-  const touches: TrackedTouchRecord[] = [];
-  const moves: FileMove[] = [];
-
-  for (const msg of messages) {
-    // bashExecution is a pi session role not present in pi-ai's Message union —
-    // widen the role check so TS doesn't narrow it away.
-    const role = (msg as { role?: string }).role;
-    if (role === "bashExecution") {
-      const bashMsg = msg as unknown as { command?: unknown; timestamp?: unknown };
-      const command = typeof bashMsg.command === "string" ? bashMsg.command : "";
-      const actions = parseBashActions(command);
-      const timestamp = typeof bashMsg.timestamp === "number" ? bashMsg.timestamp : 0;
-      for (const action of actions) {
-        if (action.kind === "move") {
-          moves.push({ from: action.from, to: action.to });
-          touches.push({ path: action.to, operation: "move", timestamp });
-        } else {
-          touches.push({ path: action.path, operation: action.operation, timestamp });
-        }
-      }
-      continue;
-    }
-
-    if (role !== "toolResult") {
-      continue;
-    }
-    const toolResultMsg = msg as Extract<Message, { role: "toolResult" }>;
-    if (toolResultMsg.isError) {
-      continue;
-    }
-
-    const toolCallId = getToolCallId(msg);
-    if (!toolCallId) {
-      continue;
-    }
-
-    let actions = toolCalls.get(toolCallId);
-    const toolResultText = extractTextFromContent(msg.content);
-    const isNoOpEdit = NOOP_EDIT_RE.test(toolResultText);
-
-    if ((!actions || actions.length === 0) && !isNoOpEdit) {
-      // Anchor-based edit tools carry no path in args — recover it from the
-      // result text.
-      actions = extractTouchActionsFromResultText(toolResultMsg.toolName, toolResultText);
-    }
-    if (!actions || actions.length === 0) {
-      continue;
-    }
-
-    const timestamp = msg.timestamp ?? 0;
-    for (const action of actions) {
-      if (action.kind === "move") {
-        moves.push({ from: action.from, to: action.to });
-        touches.push({
-          path: action.to,
-          operation: "move",
-          timestamp,
-        });
-        continue;
-      }
-
-      if (isNoOpEdit && action.operation === "edit") {
-        continue;
-      }
-
-      touches.push({
-        path: action.path,
-        operation: action.operation,
-        timestamp,
-      });
-    }
+    const call = byResult.get(b);
+    if (!call || b.isError) continue;
+    const items = getTrackedToolActions(call.name, call.args);
+    const noop = RESULT_FALLBACK_TOOL_RE.test(call.name) && NOOP_EDIT_RE.test(b.text);
+    if (noop) continue;
+    add(items.length ? items : extractTouchActionsFromResultText(call.name, b.text));
   }
 
   const currentRoot = getCurrentRootInfo(cwd);
   const rootMappings = buildRootMappings(
-    [...touches.map((touch) => touch.path), ...moves.flatMap((move) => [move.from, move.to])],
+    actions.flatMap(({ action }) =>
+      action.kind === "move" ? [action.from, action.to] : [action.path],
+    ),
     currentRoot,
   );
-  const sortedRootKeys = [...rootMappings.keys()].sort((left, right) => right.length - left.length);
-
-  const redirects = new Map<string, string>();
-  for (const move of moves) {
-    const fromPath = normalizeTrackedPath(move.from, rootMappings, currentRoot, sortedRootKeys);
-    const toPath = normalizeTrackedPath(move.to, rootMappings, currentRoot, sortedRootKeys);
-    if (fromPath && toPath && fromPath !== toPath) {
-      redirects.set(fromPath, toPath);
+  const canonical = (p: string) => canonicalPath(p, rootMappings, currentRoot);
+  const merged = new Map<string, FilesTouchedEntry>();
+  // Apply redirects in event order: writing the old name after a move
+  // creates a separate file, not another operation on the destination.
+  for (const { action, timestamp } of actions) {
+    const target = canonical(action.kind === "move" ? action.to : action.path);
+    if (!target) continue;
+    const operation = action.kind === "move" ? "move" : action.operation;
+    const existing = merged.get(target);
+    const operations =
+      existing && existing.lastOperation !== "delete"
+        ? existing.operations
+        : new Set<FileTouchOperation>();
+    if (action.kind === "move") {
+      const from = canonical(action.from);
+      for (const op of merged.get(from)?.operations ?? []) operations.add(op);
+      merged.delete(from);
     }
-  }
-
-  const merged = new Map<
-    string,
-    {
-      operations: Set<FileTouchOperation>;
-      lastTimestamp: number;
-      lastOperation: FileTouchOperation;
-    }
-  >();
-  for (const touch of touches) {
-    const normalizedPath = normalizeTrackedPath(
-      touch.path,
-      rootMappings,
-      currentRoot,
-      sortedRootKeys,
-    );
-    const canonicalPath = resolveMoveRedirect(normalizedPath, redirects);
-    if (!canonicalPath) {
-      continue;
-    }
-
-    const existing = merged.get(canonicalPath);
-    if (existing) {
-      existing.operations.add(touch.operation);
-      if (touch.timestamp >= existing.lastTimestamp) {
-        existing.lastTimestamp = touch.timestamp;
-        existing.lastOperation = touch.operation;
-      }
-      continue;
-    }
-
-    merged.set(canonicalPath, {
-      operations: new Set([touch.operation]),
-      lastTimestamp: touch.timestamp,
-      lastOperation: touch.operation,
+    operations.add(operation);
+    merged.set(target, {
+      path: target,
+      operations,
+      lastOperation: operation,
+      lastTimestamp: timestamp,
     });
   }
+  return [...merged.values()].sort((a, b) => b.lastTimestamp - a.lastTimestamp);
+}
 
-  const prepared = [...merged.entries()]
-    .map(([canonicalPath, value]) => {
-      const resolvedPath = resolveCanonicalPath(canonicalPath, rootMappings, currentRoot);
-      return {
-        path: resolvedPath,
-        operations: value.operations,
-        lastOperation: value.lastOperation,
-        lastTimestamp: value.lastTimestamp,
-      };
-    })
-    .sort((left, right) => right.lastTimestamp - left.lastTimestamp);
-
-  return prepared;
+/** Retain pre-conversion bashExecution data. Avoid copying or sanitizing
+ * large read/bash outputs and inherited user prompts just to track files. */
+export function collectFilesTouched(messages: Message[], cwd?: string | null): FilesTouchedEntry[] {
+  const blocks: NormalizedBlock[] = [];
+  messages.forEach((msg, index) => {
+    if (msg.role === "user") {
+      blocks.push({ kind: "user", text: "" });
+    } else if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (part?.type === "toolCall")
+          blocks.push({
+            kind: "tool_call",
+            name: part.name,
+            args: part.arguments ?? {},
+            toolCallId: toolIdentity(part),
+          });
+      }
+    } else if (msg.role === "toolResult") {
+      blocks.push({
+        kind: "tool_result",
+        name: msg.toolName,
+        toolCallId: toolIdentity(msg),
+        isError: msg.isError,
+        text: RESULT_FALLBACK_TOOL_RE.test(msg.toolName) ? textOf(msg.content) : "",
+        nestedCalls: nestedToolCalls(msg),
+        sourceIndex: index,
+      });
+    } else if ((msg as { role: string }).role === "bashExecution") {
+      const shell = msg as unknown as { command?: unknown; exitCode?: number; cancelled?: boolean };
+      if (!shell.cancelled && typeof shell.command === "string")
+        blocks.push({
+          kind: "bash",
+          command: shell.command,
+          output: "",
+          exitCode: shell.exitCode,
+          sourceIndex: index,
+        });
+    }
+  });
+  return collectBlockTouches(blocks, cwd, messages);
 }

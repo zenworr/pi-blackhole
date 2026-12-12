@@ -1,5 +1,7 @@
 # pi-blackhole
 
+**[zenworr fork](FORK.md)** · `pi install git:github.com/zenworr/pi-blackhole@pi-package` · [Handoff and recall changes](docs/vcc-compaction.md). The npm instructions below are for upstream.
+
 **Deterministic compaction + session-aware observational memory for [Pi](https://github.com/earendil-works/pi) — in one unified extension.**
 
 `/blackhole` replaces Pi's LLM-based `/compact` with an algorithmic structural summary — fast, and the compaction step itself is zero-cost. Three background workers (Observer, Reflector, Dropper) run as separate billed model calls to capture durable facts and decisions that survive across compactions. Per-worker model fallback chains with persisted cooldowns. Manual flush mode. One JSON file to configure it all.
@@ -169,7 +171,7 @@ Compaction records `om.preserveSourceHistory` as continuity intent, not observed
 
 When `/blackhole` fires (manually or via the auto-trigger), two things happen in one shot:
 
-1. **The vcc pipeline** analyzes the transcript tail and produces a structured summary: session goal, file changes, commits, outstanding blockers, user preferences, and a rolling brief transcript. Deterministic — same input always produces the same output.
+1. **The vcc pipeline** analyzes the transcript tail and produces a structured summary: recent user messages, historical tool results, file changes, commits, explicit preferences, and a rolling brief transcript. Deterministic — same input always produces the same output.
 2. **Observational memory injection** renders accumulated observations and reflections from the session ledger and appends them below the summary.
 
 The agent receives a deterministic recap of recent work _plus_ durable facts from the full session history — in a single replacement block. No LLM was called for the compaction itself.
@@ -240,27 +242,27 @@ If any stage fails (model error, rate limit, timeout), remaining stages are skip
 <details>
 <summary>What the agent sees after compaction</summary>
 
-After compaction, the agent sees something like this (sections appear only when relevant — a session with no git commits won't show `[Commits]`):
+The first request after a cut reminds the agent to recover its objective, check the latest instructions and verify completed work. Here’s an example of the summary (empty sections are omitted):
 
 ```
-[Session Goal]
-- Fix the authentication bug in login flow
-- [Scope change]
-- Also update the session token refresh logic
+[Recent user messages]
+- Fix the authentication bug in the login flow. (#15)
+- Also update the session refresh logic. (#28)
+
+[Tool results (historical)]
+- bash "npm run lint" · error · "Missing return on line 42" (#35)
+- edit "src/auth/session.ts" · ok (#37)
+- bash "npm run lint" · ok (#39)
 
 [Files And Changes]
-- Modified: src/auth/session.ts
-- Created: tests/auth-refresh.test.ts
+- Modified (1):
+  src/auth/session.ts,
 
 [Commits]
-- a1b2c3d: fix(auth): refresh token after password reset
+- a1b2c3d: fix(auth): refresh token after password reset (#40)
 
-[Outstanding Context]
-- lint check still failing on line 42
-
-[User Preferences]
-- Prefer Vietnamese responses
-- Always run tests before committing
+[Earlier preference quotes]
+- Always run tests before committing. (#12)
 
 [user]
 Fix the auth bug...

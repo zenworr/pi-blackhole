@@ -1,5 +1,5 @@
 import { defineConfig } from "tsup";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,7 +41,15 @@ function inlineChangelog() {
 }
 
 export default defineConfig({
-  entry: ["index.ts"],
+  entry: { index: "index.ts", "recall-worker": "src/tools/recall-worker.ts" },
+  // The host loads index.js through Jiti. Node launches the self-contained
+  // worker natively, independent of the surrounding package's module type.
+  async onSuccess() {
+    renameSync(
+      resolve(__dirname, "dist/recall-worker.js"),
+      resolve(__dirname, "dist/recall-worker.mjs"),
+    );
+  },
   format: ["esm"],
   // Use Pi's .js loader (as in pi-subagents), not native .mjs resolution:
   // a development install beside the extension can contain a second Pi SDK.

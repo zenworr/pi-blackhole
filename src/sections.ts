@@ -8,6 +8,8 @@
 export interface SectionData {
   sessionGoal: string[];
   outstandingContext: string[];
+  toolOutcomes?: import("./extract/outcomes.js").Outcome[];
+  previousClaims?: string[];
   filesAndChanges: string[];
   commits: string[];
   userPreferences: string[];

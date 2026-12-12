@@ -161,6 +161,38 @@ describe("recallMemorySources", () => {
     }
   });
 
+  it("indexes a long branch once even for a reflection spanning many observations", async () => {
+    const { recallMemorySources } = await import("../src/om/ledger/recall.js");
+    const observations = Array.from({ length: 25 }, (_, i) =>
+      makeObservation(hexId("obs-" + i), ["source"]),
+    );
+    const id = hexId("ref");
+    let reads = 0;
+    const sentinel: Entry = {
+      type: "message",
+      get id() {
+        reads++;
+        return "unrelated";
+      },
+    };
+    const result = recallMemorySources(
+      [
+        sentinel,
+        makeEntry("source"),
+        recordEntry("obs", observations),
+        reflectEntry("ref", [
+          makeReflection(
+            id,
+            observations.map((o) => o.id),
+          ),
+        ]),
+      ],
+      id,
+    );
+    expect(result.observations).toHaveLength(25);
+    expect(reads).toBeLessThanOrEqual(1);
+  });
+
   it("finds reflection by id and resolves supporting observations", async () => {
     const { recallMemorySources } = await import("../src/om/ledger/recall.js");
     const obsId = hexId("support-obs");

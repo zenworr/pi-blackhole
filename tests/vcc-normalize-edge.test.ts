@@ -102,6 +102,7 @@ describe("vcc-normalize and filter-noise edge cases", () => {
       expect(blocks).toHaveLength(1);
       expect(blocks[0]).toEqual({
         kind: "tool_result",
+        toolCallId: "tc1",
         name: "read",
         text: "file content",
         isError: false,
@@ -126,6 +127,7 @@ describe("vcc-normalize and filter-noise edge cases", () => {
       expect(blocks).toHaveLength(1);
       expect(blocks[0]).toEqual({
         kind: "tool_call",
+        toolCallId: "tc1",
         name: "write",
         args: { path: "a.ts" },
         sourceIndex: 0,
@@ -269,7 +271,7 @@ describe("vcc-normalize and filter-noise edge cases", () => {
       const text = "IMPORTANT: TodoWrite was not called yet. But I want you to fix it.";
       const blocks: any[] = [{ kind: "user", text, sourceIndex: 0 }];
       const filtered = filterNoise(blocks);
-      expect(filtered).toHaveLength(0);
+      expect(filtered).toEqual(blocks);
     });
 
     it("handles WebSearch tool as noise", () => {

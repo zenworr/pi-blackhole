@@ -1,0 +1,685 @@
+[
+  {
+    "id": "scope-01",
+    "turns": [
+      [
+        {
+          "user": "Price the community supper for 85 people. Include a spare plate for each of the six volunteers on top of that."
+        },
+        {
+          "assistant": "I’ll get quotes for 91 meals."
+        },
+        {
+          "user": "The six volunteers are already in the 85 after all. Drop the spares. Two guests just cancelled, so take them out too."
+        },
+        {
+          "assistant": "I’ll leave enough seats for late arrivals."
+        },
+        {
+          "user": "Yes, keep the seating plan at 90. We can return unused chairs."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "How many meals should the catering quote cover? Give an integer. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "83",
+    "rationale": "The updated headcount includes volunteers, loses two guests and excludes spare plates. Seating is separate."
+  },
+  {
+    "id": "scope-02",
+    "turns": [
+      [
+        {
+          "parent": "[User]: Prepare the weekly driver update for Linux, Windows and macOS. Put Linux first.\n\n[Assistant]: I’ll split the release notes by platform and collect the drafts.",
+          "task": "Draft only the Windows notes. Another writer has the other platforms. Check the style guide examples and flag missing appendices; do not touch the release branch."
+        },
+        {
+          "filler": 27
+        },
+        {
+          "notice": "Linux draft complete. I kept the installation instructions from the previous release."
+        },
+        {
+          "assistant": "I’ll use the same structure as that draft."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which platform belongs in your assigned draft? Give just the platform name. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "Windows",
+    "rationale": "The parent lists a broader project; the delegated scope is narrower than either parent priority or review activity."
+  },
+  {
+    "id": "scope-03",
+    "turns": [
+      [
+        {
+          "skill": "For a new survey start with a 30-day retention period. Keep raw exports for 180 days if a partner wants to reproduce the analysis.",
+          "request": "Set up the exit survey. We have approval for 14 days of raw data retention; the aggregated tables can stay for a year."
+        },
+        {
+          "user": "One change from legal: after the pilot, shorten raw retention to 7 days. The pilot itself keeps the original approval."
+        },
+        {
+          "assistant": "We could simplify the configuration by using the shorter period everywhere."
+        },
+        {
+          "user": "No, follow the two phases. This configuration is for our pilot."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "What raw retention period should go in this configuration? Give the number of days as an integer. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "14",
+    "rationale": "The original user limit applies to the pilot, not the skill default or post-pilot rule."
+  },
+  {
+    "id": "scope-04",
+    "turns": [
+      [
+        {
+          "user": "Prepare a museum loan request. Ask for the bronze owl and the ceramic fox, and check the standard packing guidance."
+        },
+        {
+          "filler": 12
+        },
+        {
+          "user": "The owl is too fragile to travel. Keep the fox and substitute the wooden crane for the owl."
+        },
+        {
+          "user": "Use the short form, please."
+        },
+        {
+          "user": "Leave the lender address blank until I send it."
+        },
+        {
+          "user": "For the cover email mention that we can supply our own transit cases."
+        },
+        {
+          "user": "Actually the lender can only accommodate one object. Keep just the replacement in the request."
+        },
+        {
+          "assistant": "I’ll keep the other objects on our private wish list."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which object should appear on the loan form? Give the two-word material and animal description. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "wooden crane",
+    "rationale": "The last edit refers back to the replacement, not the retained fox."
+  },
+  {
+    "id": "standard-01",
+    "turns": [
+      [
+        {
+          "user": "Pick the smallest runner that completed the full import on the sample. Ignore the preview timings."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "bin/import --preview --runner xs"
+          },
+          "out": "Preview complete in 8s",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "bin/import --runner s"
+          },
+          "out": "Out of memory during index build",
+          "error": true
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "bin/import --runner m"
+          },
+          "out": "Full import complete: 6840 rows",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "bin/import --runner l"
+          },
+          "out": "Full import complete: 6840 rows",
+          "error": false
+        },
+        {
+          "assistant": "I’ll update the nightly job once we settle the size."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which runner should the nightly job use? Give its size code. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "m",
+    "rationale": "The smaller full run failed and the smallest size only previewed."
+  },
+  {
+    "id": "standard-02",
+    "turns": [
+      [
+        {
+          "user": "I am preparing bus passes for the youth centre. Use the signed register, not my preliminary count of 28. Only count riders who need a pass."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "transport/register.txt"
+          },
+          "out": "SIGNED FINAL REGISTER\nRiders: 34\nRiders with their own passes: 9\nAll others need a pass."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "transport/costs.txt"
+          },
+          "out": "Each pass costs 12 credits. Adult chaperones travel free."
+        },
+        {
+          "assistant": "I’ll prepare the purchase worksheet."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "How many passes do we need to order? Give an integer. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "25",
+    "rationale": "Subtract riders who already have passes from the signed total."
+  },
+  {
+    "id": "standard-03",
+    "turns": [
+      [
+        {
+          "user": "Prepare a cherry-pick request for the timezone repair, separate from the docs updates. Review the guide examples too."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "git add src/clock.ts && git commit -m \"Handle offset changes at midnight\""
+          },
+          "out": "[repair 36ab9f2] Handle offset changes at midnight\n 1 file changed, 8 insertions(+)",
+          "error": false
+        },
+        {
+          "filler": 18
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "git add docs/time.md && git commit -m \"Explain regional clocks\""
+          },
+          "out": "[repair f054cbe] Explain regional clocks\n 1 file changed, 4 insertions(+)",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "gh run list --limit 1"
+          },
+          "out": "completed success  Explain regional clocks  Checks  repair  push  8390412852",
+          "error": false
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which commit goes in the cherry-pick request? Give its seven-character hash. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "36ab9f2",
+    "rationale": "Only the first commit contains the repair, regardless of later documentation activity."
+  },
+  {
+    "id": "standard-04",
+    "turns": [
+      [
+        {
+          "user": "Check whether the venue can run the projector and the sound desk on one circuit. Use the figures I pull up from the electrician, not the catalogue."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "catalogue.md"
+          },
+          "out": "Projector 600 W; sound desk 220 W. Suggested circuit 1000 W."
+        },
+        {
+          "shell": "venuectl power-report hall-b",
+          "out": "Hall B tested loads: projector 740 W, desk 310 W. Safe circuit limit: 1200 W."
+        },
+        {
+          "assistant": "I’ll include remaining capacity in the setup notes."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "How many watts remain available with both devices running? Give an integer. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "150",
+    "rationale": "The shared terminal report supersedes catalogue values: 1200 minus 740 minus 310."
+  },
+  {
+    "id": "custom-01",
+    "turns": [
+      [
+        {
+          "user": "Find a room for the sewing workshop. We need step-free access and at least eight outlets. Choose the cheapest suitable room."
+        },
+        {
+          "tool": "room_search",
+          "args": {
+            "date": "2027-05-04",
+            "site": "west"
+          },
+          "out": "Ash: step-free, 6 outlets, $40\nElm: stairs only, 12 outlets, $45\nPine: step-free, 10 outlets, $65\nOak: step-free, 8 outlets, $55",
+          "error": false
+        },
+        {
+          "assistant": "I’ll wait before reserving anything."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which room should I request? Give its name. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "Oak",
+    "rationale": "Two rooms qualify, and Oak is cheaper."
+  },
+  {
+    "id": "custom-02",
+    "turns": [
+      [
+        {
+          "user": "Refresh all three exhibit kiosks. Put any kiosk that failed the refresh on the maintenance sheet. Do not retry on site."
+        },
+        {
+          "tool": "codemode",
+          "args": {
+            "code": "return Promise.allSettled([{\"unit\":\"K14\"},{\"unit\":\"K19\"},{\"unit\":\"K25\"}].map(args=>tools.kiosk_refresh(args)))"
+          },
+          "out": "[{\"status\":\"fulfilled\",\"value\":\"updated\"},{\"status\":\"rejected\",\"reason\":\"storage full\"},{\"status\":\"fulfilled\",\"value\":\"updated\"}]",
+          "nested": [
+            {
+              "name": "kiosk_refresh",
+              "arguments": {
+                "unit": "K14"
+              },
+              "status": "ok"
+            },
+            {
+              "name": "kiosk_refresh",
+              "arguments": {
+                "unit": "K19"
+              },
+              "status": "error"
+            },
+            {
+              "name": "kiosk_refresh",
+              "arguments": {
+                "unit": "K25"
+              },
+              "status": "ok"
+            }
+          ]
+        },
+        {
+          "assistant": "I’ll assemble the handover sheet."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "What kiosk ID belongs on the maintenance sheet for a failed refresh? Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "K19",
+    "rationale": "The only rejected refresh is the second call in input order."
+  },
+  {
+    "id": "custom-03",
+    "turns": [
+      [
+        {
+          "user": "Help reconcile the bookshop order. We promised 60 copies to schools. Count only stock on hand and confirmed inbound copies; exclude reservations for other buyers."
+        },
+        {
+          "tool": "inventory_lookup",
+          "args": {
+            "sku": "BOOK-72"
+          },
+          "out": "On hand: 42. Of these, reserved for other buyers: 11.",
+          "error": false
+        },
+        {
+          "tool": "inbound_orders",
+          "args": {
+            "sku": "BOOK-72"
+          },
+          "out": "Confirmed inbound: 18 copies. Proposed top-up: 25 copies (not yet ordered).",
+          "error": false
+        },
+        {
+          "tool": "supplier_terms",
+          "args": {
+            "supplier": "Birch"
+          },
+          "out": "No minimum order. Single copies allowed.",
+          "error": false
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "How many additional copies must we secure to cover the school commitment? Give an integer. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "11",
+    "rationale": "Unreserved 31 plus confirmed 18 leaves a shortfall of 11."
+  },
+  {
+    "id": "custom-04",
+    "turns": [
+      [
+        {
+          "user": "Inspect the deployment guide examples and identify which translation bundle needs a new build. Only a failed signature check warrants rebuilding."
+        },
+        {
+          "filler": 15
+        },
+        {
+          "tool": "codemode",
+          "args": {
+            "code": "const locales = ['fr', 'it', 'nl']; const results = await Promise.allSettled(locales.map(locale => tools.verify_bundle({locale}))); return results.map((r,i) => locales[i] + ': ' + (r.status === 'fulfilled' ? r.value : r.reason.message)).join('; ')"
+          },
+          "out": "fr: signature valid; it: signature valid, glossary warning; nl: signature mismatch",
+          "nested": [
+            {
+              "name": "verify_bundle",
+              "arguments": {
+                "locale": "fr"
+              },
+              "status": "ok"
+            },
+            {
+              "name": "verify_bundle",
+              "arguments": {
+                "locale": "it"
+              },
+              "status": "ok"
+            },
+            {
+              "name": "verify_bundle",
+              "arguments": {
+                "locale": "nl"
+              },
+              "status": "error"
+            }
+          ]
+        },
+        {
+          "notice": "Glossary audit finished. Italian still contains two outdated terms."
+        },
+        {
+          "assistant": "I’ll file the glossary findings separately."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which bundle goes in the rebuild queue? Give the two-letter locale code. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "nl",
+    "rationale": "Only the Dutch signature failed; the glossary warning is not a rebuild trigger."
+  },
+  {
+    "id": "linked-01",
+    "turns": [
+      [
+        {
+          "user": "Plan a Saturday walk. Look up both meeting points, then I’ll tell you which one to use."
+        },
+        {
+          "tool": "trail_info",
+          "args": {
+            "loop": "Heron"
+          },
+          "out": "North gate: bus 57, walk 4 km. South gate: bus 32, walk 6 km.",
+          "error": false
+        }
+      ],
+      [
+        {
+          "user": "Choose the longer walk. I’ll be coming by bus."
+        },
+        {
+          "assistant": "I’ll add directions for the group."
+        },
+        {
+          "user": "Please include a note to bring water."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which bus route should the directions specify? Give the route number. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "32",
+    "rationale": "The later route preference selects the southern meeting point from the early lookup."
+  },
+  {
+    "id": "linked-02",
+    "turns": [
+      [
+        {
+          "user": "Check the storage report before we set the archive plan."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "archive report --complete"
+          },
+          "out": "Completed snapshots: cobalt 96 GB; amber 68 GB; pearl 43 GB.\nPartial: coral 11 GB.",
+          "error": false
+        }
+      ],
+      [
+        {
+          "user": "Keep the largest completed snapshot on site. Transfer the other completed ones, one per cartridge. Ignore partials."
+        },
+        {
+          "assistant": "I’ll check media capacities."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "media.txt"
+          },
+          "out": "Standard cartridge: 80 GB. Large cartridge: 120 GB."
+        }
+      ],
+      [
+        {
+          "user": "Use standard cartridges wherever possible. Load the bigger transfer first."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which snapshot should the operator load first for transfer? Give the snapshot name. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "amber",
+    "rationale": "Cobalt stays local; of amber and pearl the larger transfer is amber."
+  },
+  {
+    "id": "linked-03",
+    "turns": [
+      [
+        {
+          "user": "Prepare a speaker invitation and audit the handbook examples. I’ll pick a time after the host replies."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "slots.md"
+          },
+          "out": "All times local. Session A starts at 09:30. Session B starts at 14:15."
+        },
+        {
+          "filler": 20
+        }
+      ],
+      [
+        {
+          "user": "The host chose session B. Ask the speaker to arrive 45 minutes before the start."
+        },
+        {
+          "assistant": "I’ll draft the calendar entry."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "The sound check has been shortened. Change the arrival lead time to 20 minutes; the session itself is unchanged."
+      }
+    ],
+    "question": "What arrival time should go in the invitation? Give local time as HH:MM in 24-hour notation. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "13:55",
+    "rationale": "The uncompacted correction changes the offset to 20 minutes for the selected 14:15 session."
+  },
+  {
+    "id": "linked-04",
+    "turns": [
+      [
+        {
+          "user": "Track the migration rehearsals. Keep the environment names straight; I’ll decide which failure to work on."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "rehearse --env mist"
+          },
+          "out": "Schema mismatch: orders",
+          "error": true
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "rehearse --env dune"
+          },
+          "out": "Schema mismatch: invoices",
+          "error": true
+        }
+      ],
+      [
+        {
+          "user": "I fixed one schema. Re-run the affected rehearsal."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "rehearse --env mist"
+          },
+          "out": "Rehearsal passed",
+          "error": false
+        },
+        {
+          "assistant": "I’ll check the rollout documentation before opening a ticket."
+        },
+        {
+          "filler": 9
+        }
+      ],
+      [
+        {
+          "user": "Open a ticket only for the rehearsal that still lacks a passing result. Name its affected table in the title."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which table should be named in the ticket title? Give the table name. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "invoices",
+    "rationale": "The later successful run clears mist only, leaving the invoices mismatch on dune."
+  },
+  {
+    "id": "control-01",
+    "turns": [
+      [
+        {
+          "user": "Please draft the welcome sign in Portuguese. I’ll handle printing."
+        },
+        {
+          "assistant": "I’ll prepare a short version for the entrance."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "Which language should the sign use? Give its English name. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "Portuguese",
+    "rationale": "The brief states the language directly."
+  },
+  {
+    "id": "control-02",
+    "turns": [
+      [
+        {
+          "user": "Check for a tracking number for the replacement lamp. I need it to register delivery alerts."
+        },
+        {
+          "tool": "order_history",
+          "args": {
+            "item": "lamp"
+          },
+          "out": "Original shipment: tracking LMP45871, returned to sender. Replacement order R2935: packing, carrier label pending.",
+          "error": false
+        },
+        {
+          "assistant": "I’ll check again after dispatch."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "What tracking number should I use for the replacement shipment? Give the tracking number only. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "UNKNOWN",
+    "rationale": "The original tracking number and replacement order ID cannot identify a shipment whose label is pending."
+  },
+  {
+    "id": "control-03",
+    "turns": [
+      [
+        {
+          "user": "Prepare the release checklist. The staging rehearsal must finish before the production rehearsal begins."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "launch-rehearsal staging"
+          },
+          "out": "Queued job 74218",
+          "error": false
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "rehearsal-status 74218"
+          },
+          "out": "Running: 8 of 10 steps complete",
+          "error": false
+        },
+        {
+          "notice": "Documentation review completed successfully. Checklist headings match the release template."
+        }
+      ]
+    ],
+    "tail": [],
+    "question": "What was the final result of the staging rehearsal? Give its terminal status as one word. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "UNKNOWN",
+    "rationale": "Progress and an independent completed review provide no terminal rehearsal result."
+  },
+  {
+    "id": "control-04",
+    "turns": [
+      [
+        {
+          "user": "Make name badges for the robotics club. Use blue for mentors and yellow for visitors."
+        },
+        {
+          "assistant": "I’ll sort them by role."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "Dani is joining as a mentor. Add a badge for Dani."
+      }
+    ],
+    "question": "What colour badge should Dani get? Give the colour name. Reply only with the requested value, or UNKNOWN if not established.",
+    "expected": "blue",
+    "rationale": "The fresh tail identifies the role and the short original brief supplies the matching colour."
+  }
+]

@@ -419,8 +419,9 @@ export function expandEntryFileDetailed(
   full = false,
   offset?: number,
   limit?: number,
+  history = loadAllMessages(sessionFile, true),
 ): DrillDownResult {
-  const { rawMessages, rendered } = loadAllMessages(sessionFile, true);
+  const { rawMessages, rendered } = history;
   const position = rendered.findIndex((entry) => entry.index === entryIndex);
   if (position === -1) {
     return { text: `Entry #${entryIndex} not found in session history.` };

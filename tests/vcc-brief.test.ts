@@ -19,7 +19,7 @@ describe("compileBrief", () => {
     expect(r).toContain("Let me look at the auth module.");
   });
 
-  it("renders bash commands as user actions", () => {
+  it("keeps shell actions distinct from user instructions", () => {
     const blocks: NormalizedBlock[] = [
       {
         kind: "bash",
@@ -30,7 +30,7 @@ describe("compileBrief", () => {
       },
     ];
     const r = compileBrief(blocks);
-    expect(r).toContain("[user]\n$ npm test (#2)");
+    expect(r).toContain("[context]\nShell: $ npm test (#2)");
     expect(r).not.toContain("FAIL noisy output");
   });
 

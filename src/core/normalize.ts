@@ -2,12 +2,13 @@
  * Message normalization — converts raw messages to NormalizedBlock array.
  *
  * Upstream: https://github.com/sting8k/pi-vcc (src/core/normalize.ts)
- * Unmodified.
+ * Keeps tool identities and nested-call metadata.
  */
 import type { Message } from "@earendil-works/pi-ai";
 import type { NormalizedBlock } from "../types";
 import { textOf } from "./content";
 import { sanitize } from "./sanitize";
+import { nestedToolCalls, toolIdentity } from "../extract/tool-evidence.js";
 import { ASK_TOOL_NAMES } from "../extract/user-decisions.js";
 
 // Mirrors @earendil-works/pi-coding-agent's BashExecutionMessage (not re-exported from index)
@@ -58,10 +59,13 @@ const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlo
   }
 
   if (msg.role === "toolResult") {
+    const nestedCalls = nestedToolCalls(msg);
     const details = (msg as Message & { details?: unknown }).details;
     return [
       {
         kind: "tool_result",
+        toolCallId: toolIdentity(msg),
+        ...(nestedCalls ? { nestedCalls } : {}),
         name: msg.toolName,
         text: sanitize(textOf(msg.content)),
         isError: msg.isError,
@@ -101,6 +105,7 @@ const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlo
       } else if (part.type === "toolCall") {
         blocks.push({
           kind: "tool_call",
+          toolCallId: toolIdentity(part),
           name: part.name,
           args: part.arguments,
           sourceIndex: msgIndex,

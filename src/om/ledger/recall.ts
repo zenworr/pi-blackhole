@@ -2,7 +2,7 @@
  * Memory recall — resolves source evidence for observations and reflections.
  *
  * Upstream: https://github.com/elpapi42/pi-observational-memory (src/session-ledger/recall.ts)
- * Unmodified.
+ * Amended: share the live source map across a reflection's observations.
  */
 import {
   isObservationsDroppedEntry,
@@ -155,12 +155,11 @@ export function indexLedger(entries: Entry[]): {
 }
 
 function resolveObservationSources(
-  entries: Entry[],
+  byId: ReadonlyMap<string, Entry>,
   observation: Observation,
   location: ObservationLedgerLocation,
 ): RecalledObservation {
   const sourceEntryIds = uniqueStrings(observation.sourceEntryIds);
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const sourceEntries: Entry[] = [];
   const missingSourceEntryIds: string[] = [];
   const nonSourceEntryIds: string[] = [];
@@ -207,11 +206,22 @@ function notFound(memoryId: string): RecallResult {
 }
 
 export function recallMemorySources(entries: Entry[], memoryId: string): RecallResult {
-  const {
-    observations: indexedObservations,
-    reflections: indexedReflections,
-    droppedIds,
-  } = indexLedger(entries);
+  return createMemoryLookup(entries)(memoryId);
+}
+
+/** Reuse the immutable branch for concurrent calls, building the source map only on a hit. */
+export function createMemoryLookup(entries: Entry[], index = indexLedger(entries)) {
+  let sources: Map<string, Entry> | undefined;
+  const byId = () => (sources ??= new Map(entries.map((entry) => [entry.id, entry])));
+  return (memoryId: string) => recallIndexedSources(index, byId, memoryId);
+}
+
+function recallIndexedSources(
+  index: ReturnType<typeof indexLedger>,
+  getSources: () => ReadonlyMap<string, Entry>,
+  memoryId: string,
+): RecallResult {
+  const { observations: indexedObservations, reflections: indexedReflections, droppedIds } = index;
   const directObservationMatches = indexedObservations.filter(
     ({ observation }) => observation.id === memoryId,
   );
@@ -228,13 +238,14 @@ export function recallMemorySources(entries: Entry[], memoryId: string): RecallR
       observationsById.set(indexed.observation.id, indexed);
   }
 
+  const byId = getSources();
   const recalledByKey = new Map<string, RecalledObservation>();
   const rawMissingSupportingObservationIds: string[] = [];
 
   function addObservation(indexed: IndexedObservation): void {
     const key = `${indexed.entryId}:${indexed.recordIndex}`;
     if (recalledByKey.has(key)) return;
-    const recalled = resolveObservationSources(entries, indexed.observation, indexed);
+    const recalled = resolveObservationSources(byId, indexed.observation, indexed);
     recalled.status = droppedIds.has(indexed.observation.id) ? "dropped" : "active";
     recalledByKey.set(key, recalled);
   }

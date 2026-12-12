@@ -13,6 +13,7 @@ const bin = (name) => join(root, "node_modules", ".bin", isWindows ? `${name}.cm
 // rebuild it with a different toolchain or install developer hooks there.
 if (
   existsSync(join(root, "dist", "index.js")) &&
+  existsSync(join(root, "dist", "recall-worker.mjs")) &&
   (!existsSync(join(root, ".git")) || process.env.npm_config_user_agent?.startsWith("npm/"))
 ) {
   process.exit(0);

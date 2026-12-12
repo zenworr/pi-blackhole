@@ -50,6 +50,7 @@ describe("normalize", () => {
     expect(blocks).toEqual([
       {
         kind: "tool_call",
+        toolCallId: "tc_1",
         name: "Read",
         args: { path: "a.ts" },
         sourceIndex: 0,
@@ -63,6 +64,7 @@ describe("normalize", () => {
     expect(blocks).toEqual([
       {
         kind: "tool_result",
+        toolCallId: "tc_1",
         name: "Read",
         text: "file contents",
         isError: false,

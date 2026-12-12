@@ -49,13 +49,22 @@ export const scanSessionEntries = (
     }
   };
 
+  const missing = scanSessionLines(sessionFile, processLine);
+  return { missing, parseErrors: state.parseErrors };
+};
+
+/** Raw UTF-8 lines, borrowed only during the callback. Returns true on ENOENT. */
+export const scanSessionLines = (
+  sessionFile: string,
+  processLine: (line: Buffer) => void,
+): boolean => {
   let fd: number;
   try {
     fd = openSync(sessionFile, "r");
   } catch (err) {
     // Pi does not create a new session's JSONL until its first persisted entry.
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return { missing: true, parseErrors: 0 };
+      return true;
     }
     throw err;
   }
@@ -79,8 +88,8 @@ export const scanSessionEntries = (
     let bytesRead: number;
     while ((bytesRead = readSync(fd, chunk, 0, chunk.length, null)) > 0) {
       let start = 0;
-      for (let i = 0; i < bytesRead; i++) {
-        if (chunk[i] !== NEWLINE) continue;
+      const data = chunk.subarray(0, bytesRead);
+      for (let i = data.indexOf(NEWLINE); i >= 0; i = data.indexOf(NEWLINE, start)) {
         flushLine(chunk.subarray(start, i));
         start = i + 1;
       }
@@ -95,5 +104,5 @@ export const scanSessionEntries = (
   } finally {
     closeSync(fd);
   }
-  return { missing: false, parseErrors: state.parseErrors };
+  return false;
 };

@@ -1,94 +1,16 @@
 # VCC Compaction Pipeline
 
-The VCC pipeline replaces Pi's LLM-based compaction with a deterministic, zero-cost algorithmic summary. It extracts structured sections from session messages using regex heuristics. Entry point: `compile()` in [[src/core/summarize.ts]].
+Blackhole builds a deterministic handoff without a model call. Use it as a guide to the transcript, not as the current state of the world. Follow a `#N` citation with `recall` when the excerpt is incomplete or conflicting.
 
-## compile pipeline
+## What survives a cut
 
-The `compile()` function orchestrates the full pipeline from raw messages to formatted summary. Each stage is a pure transformation.
+- **Recent user messages:** the founding assignment and recent messages, in order (up to ten excerpts sharing 2,000 characters). Long requests keep both ends. Worker assignments are separated from inherited parent history. Shell output, expanded skills, attachments and notifications are context, not user instructions.
+- **Tool results (historical):** up to eight cited results, favoring diagnostics, checks and retries. Parallel calls are matched by identity. A successful Code Mode call can contain failed or unfinished operations. A later successful command does not prove that the user's goal is complete.
+- **Files and changes:** observed file operations, not just paths mentioned in arguments. Shell attribution is conservative: unsupported expressions and uncertain working directories can leave gaps. This is neither a complete change log nor a replacement for checking the working tree.
+- **Commits:** up to eight Git confirmations with the invoking command's citation. A matching command plus bracketed Git output is evidence of a local commit, even if a subsequent push failed. A proposed message, a hash-like job number, or an exit code alone is not.
+- **Earlier preference quotes:** short, explicit standing instructions. Quotes already displayed as recent messages are hidden here, not dropped from saved state. Later corrections can supersede them.
 
-```
-messages: Message[]
-    │
-    ▼
-normalize()          → NormalizedBlock[]
-    │
-    ▼
-filterNoise()        → NormalizedBlock[] (noise removed)
-    │
-    ▼
-buildSections()      → SectionData (goals, files, commits, preferences, brief)
-    │
-    ▼
-formatSummary()      → string (formatted with headers)
-    │
-    ▼
-+ merge previous summary (if any)
-    │
-    ▼
-+ RECALL_NOTE appended
-    │
-    ▼
-return compiled string
-```
-
-### normalize
-
-Converts raw Pi `Message[]` into `NormalizedBlock[]`. Defined in [[src/core/normalize.ts]]. Each message role maps to a block kind:
-
-- **user** → text + image parts
-- **assistant** → text, thinking, toolCall parts
-- **toolResult** → name + text + isError flag
-- **bashExecution** → command + output + exitCode
-
-Uses [[src/core/sanitize.ts]] to strip ANSI codes and control characters before normalization.
-
-### filterNoise
-
-Removes non-essential blocks from the normalized stream. Defined in [[src/core/filter-noise.ts]]. Drops:
-
-- All `thinking` blocks (internal reasoning, not needed in summary)
-- Noise tools: `TodoWrite`, `TodoRead`, `ToolSearch`, `WebSearch`, `AskUser`, `ExitSpecMode`, `GenerateDroid`
-- User blocks matching noise strings
-- XML wrappers: `<system-reminder>`, `<ide_opened_file>`, etc.
-
-### buildSections
-
-Orchestrates section extraction from filtered blocks. Defined in [[src/core/build-sections.ts]]. Calls each extraction module and assembles the [[architecture#Key types#SectionData|SectionData]] structure.
-
-## Section extraction
-
-Five extraction modules produce the structured sections. Each uses deterministic regex-based heuristics — no LLM involved.
-
-### Goals extraction
-
-Extracts task goals and scope changes from user message blocks. Defined in [[src/extract/goals.ts]].
-
-- **Goal patterns**: Scope-change signals (`instead`, `change of plan`), task intent (`fix`, `implement`, `add`)
-- **Non-goal detection**: Rejects pasted output, code, paths, tool dumps, meta-prompts
-- **Template signals**: Stops at `For each`, `Do NOT implement`
-- **Scope change**: Emits `[Scope change]` marker when detected
-- **Leading test**: Only checks first 200 chars of user blocks (prevents pasted output false positives)
-- **Limit**: Max 10 goals, keeping the most recent lines; the latest scope change is never truncated, and a goal re-asked in the fresh window moves to the recent end
-- **Long first message**: if the first user block has no short goal line, a prose-like line over 200 chars contributes a clipped prefix (word-boundary cut + `…`) with its `(#N)` recall ref
-
-### Files extraction
-
-Tracks file activity (read/modified/created) from tool calls. Defined in [[src/extract/files.ts]].
-
-- **Read**: `Read`, `read_file`, `View`
-- **Modified**: `Edit`, `Write`, `edit`, `write`, `edit_file`, `write_file`, `MultiEdit`
-- **Created**: Forward-compatible (empty in current implementation)
-- **Path normalization**: Strips common directory prefix (≥2 levels) from all paths
-- **Dedup**: Modified files removed from Created set (file existed before)
-
-### Preferences extraction
-
-Extracts user preferences from user message blocks. Defined in [[src/extract/preferences.ts]].
-
-- **Patterns**: `prefer`, `don't want`, `always use`, `never use`, `please use`, `style:`, `format:`
-- **Filters**: Length 5-200 chars, excludes questions (ending `?`), max 1 preference per user block
-- **Dedup**: `dedupPreferencesAgainstGoals()` removes preferences that duplicate goals
-- **Limit**: Max 10 preferences
+Excerpts are selective. They can include short diagnostics, plain-text status reports and measurements from custom tools, small tables and shared shell output. The filter for common credential patterns is not a security guarantee. Successful file reads are not copied into the handoff; use the transcript for the original content.
 
 ### User decisions extraction
 
@@ -99,14 +21,9 @@ Keeps confirmed answers from the recognized question-tool result shapes. The bui
 - **Clips**: question 120 chars, answer 240, note 300.
 - **Limit**: Max 8 lines, newest kept.
 
-### Commits extraction
+## How it works
 
-Extracts git commits from bash tool calls. Defined in [[src/extract/commits.ts]].
-
-- **Detect**: `git commit -m "..."` in bash command
-- **Hash extraction**: Looks at next 2 tool results for `[branch <hash>]`, `hash..hash`, or 8-12 hex chars
-- **Dedup**: By `hash::message` key
-- **Limit**: Max 8, most recent
+`compileHandoff()` in [[src/core/summarize.ts]] normalizes the current window, separates sources, filters noise and builds sections. It merges the records with the previous handoff before formatting. The brief keeps role labels; worker notifications retain short result excerpts instead of the full transport envelope.
 
 ## Brief transcript
 
@@ -127,7 +44,7 @@ Rules applied when compressing each message type into the brief transcript.
 - **Deduplication**: Collapse consecutive identical tool calls as `xN`
 - **Error collapse**: Merge back-to-back `[tool_error]` sections with same tool and body
 - **Tool call capping**: Keep last 8 tool calls per assistant turn, omit earlier
-- **Skill collapse**: Convert `<skill name="X">` blocks to `[skill: X]` via [[src/core/skill-collapse.ts]]
+- **Skills**: keep the name and, for short self-contained skills, a quoted reference under `[context]`.
 
 ### Content utilities
 
@@ -141,23 +58,11 @@ Text utilities shared across the pipeline. Defined in [[src/core/content.ts]].
 
 ## Formatting
 
-Formats `SectionData` into a human-readable summary with TUI-safe wrapping. Defined in [[src/core/format.ts]].
+The brief is bounded to 120 lines and a character budget before wrapping for the TUI. The mutable recall footer is added once. A structured handoff in compaction details keeps new summaries independent of line wrapping and quoted headings. Append mode also renders a fresh segment without copying earlier messages into it.
 
-- **Section headers**: `[Session Goal]`, `[Files And Changes]`, `[Commits]`, `[Outstanding Context]`, `[User Preferences]`, `[User Decisions]`
-- **List format**: `- item` under each header
-- **Brief cap**: Keep last 120 lines, avoid cutting mid-section
-- **Line wrapping**: 120 chars, preserve list-item continuation indent
-- **RECALL_NOTE**: Footer appended by `compile()` to avoid duplication during merge
+Old summaries remain readable. Previously inferred goals, preferences and commit claims are unverified and can age out. This does not rewrite any past session entry.
 
-### Merge previous summary
-
-When compaction runs on an already-compacted session, `compile()` merges the new summary with the previous one:
-
-- Sections merged line-by-line, capped at 8-15 items per section; the most recent lines win so new goals are never frozen out. Scope-change markers label the goals that follow them and do not consume a goal slot, so a retained goal never loses its marker
-- File merge: Dedup Modified/Created/Read paths
-- Brief merge: Concatenate transcripts
-- Strip `RECALL_NOTE` before merge to avoid duplication
-- Strip `## Reflections`/`## Observations` from previous compaction (OM content is re-injected fresh)
+On the first model request after a Blackhole cut, a temporary reminder asks the agent to recover its objective and latest instructions, check completed work and use `recall` if needed. The reminder is not saved as a user message. It stays available across retries until an assistant response succeeds on that branch.
 
 ## before-compact hook
 
@@ -199,7 +104,7 @@ At the start of each attempt, `lastCompactCancelled` resets and `compactWasPiVcc
 
 ### OM injection
 
-After VCC `compile()` produces the structured summary, the hook appends OM content:
+After VCC `compileHandoff()` produces the structured summary, the hook appends OM content:
 
 1. `buildCompactionProjection()` — Select observations/reflections under token budget
 2. `renderSummary()` — Format as `## Reflections` / `## Observations` with footer
@@ -209,17 +114,7 @@ The OM injection uses relevance-tiered selection: high/critical observations alw
 
 ### Compaction details
 
-The hook attaches `PiVccCompactionDetails` to the compaction entry for debugging and tracking. Defined in [[src/details.ts]]:
-
-```typescript
-interface PiVccCompactionDetails {
-  compactor: "blackhole";
-  version: number;
-  sections: string[];
-  sourceMessageCount: number;
-  previousSummaryUsed: boolean;
-}
-```
+The hook records the cut and handoff alongside the summary. See [[src/details.ts]] for the versioned formats and [[APPEND_COMPACTION]] for append chains.
 
 ### Zero-usage entries and overflow recovery (#8328)
 

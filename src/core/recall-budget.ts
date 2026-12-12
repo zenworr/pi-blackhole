@@ -52,6 +52,8 @@ export interface CapRecallBlocksInput {
   header: string;
   /** One pre-formatted block per rendered entry. */
   entryBlocks: string[];
+  /** Original count when a worker already discarded the over-budget suffix. */
+  totalEntries?: number;
   /** Optional trailing blocks (related observations, page footer). */
   tailBlocks?: string[];
   /** Total character budget. 0/negative = unbounded. */
@@ -82,10 +84,10 @@ export interface CapRecallBlocksResult {
  */
 export function capRecallBlocks(input: CapRecallBlocksInput): CapRecallBlocksResult {
   const { header, entryBlocks, tailBlocks = [], budget, continuation = "" } = input;
-  const totalEntries = entryBlocks.length;
+  const totalEntries = input.totalEntries ?? entryBlocks.length;
   const unbounded = budget <= 0;
 
-  if (unbounded || (entryBlocks.length === 0 && tailBlocks.length === 0)) {
+  if (unbounded || (totalEntries === 0 && tailBlocks.length === 0)) {
     const text = [header, ...entryBlocks, ...tailBlocks].filter(Boolean).join("\n\n");
     return { text, omittedEntries: 0, totalEntries, capped: false };
   }

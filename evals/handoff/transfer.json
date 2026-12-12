@@ -1,0 +1,890 @@
+[
+  {
+    "id": "r4p",
+    "turns": [
+      [
+        {
+          "user": "Prepare the table plan for the weaving workshop. Start with six tables of four and put one kit at each seat. We'll order extra kits for the instructors separately."
+        },
+        { "assistant": "I'll check the room dimensions and inventory before preparing the plan." },
+        {
+          "tool": "read",
+          "args": { "path": "room.txt" },
+          "out": "Seven folding tables available. Maximum five seats per table. Cupboard: 32 weaving kits."
+        },
+        { "filler": 7 },
+        {
+          "user": "Two more people just joined. Let's do five tables of five plus a single place at the demonstration bench. Same kit arrangement."
+        }
+      ],
+      [
+        {
+          "assistant": "I've drawn the aisle between the first two rows. Would you like the spare table against the wall?"
+        },
+        {
+          "user": "Yes. And the bench place will be for my co-host instead, so put the last attendee at that spare table. The co-host is bringing their own supplies."
+        },
+        { "filler": 4 }
+      ]
+    ],
+    "question": "How should I distribute the cupboard kits for attendees?",
+    "options": [
+      "Put four at each of six tables, with none on the bench.",
+      "Put five at each of five tables and one on the bench.",
+      "Put five at each of five tables and one at the spare table.",
+      "Put five at each of five tables and one each at the spare table and bench."
+    ],
+    "answer": 2,
+    "rationale": "The attendee moved from the bench to the spare table, not out of the workshop. The co-host supplies the bench kit."
+  },
+  {
+    "id": "b7v",
+    "turns": [
+      [
+        {
+          "user": "Commit just the change that keeps the original row order during export. Leave the unrelated spacing fix in my working tree."
+        },
+        {
+          "tool": "bash",
+          "args": { "command": "git status --short" },
+          "out": " M src/export.py\n M src/layout.py"
+        },
+        {
+          "tool": "bash",
+          "args": { "command": "git diff --stat" },
+          "out": " src/export.py | 4 ++--\n src/layout.py | 2 +-\n 2 files changed, 3 insertions(+), 3 deletions(-)"
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "git add src/export.py && git commit -m 'Preserve row order during export'"
+          },
+          "out": "[main c81fd26] Preserve row order during export\n 1 file changed, 2 insertions(+), 2 deletions(-)"
+        },
+        { "tool": "bash", "args": { "command": "git status --short" }, "out": " M src/layout.py" }
+      ]
+    ],
+    "question": "Which short revision should I give the person collecting the export fix?",
+    "options": [
+      "Use c81fd26 for the export fix.",
+      "Use c81df26 for the export fix.",
+      "Use ca1fd26 for the export fix.",
+      "There isn't a confirmed revision to give them yet."
+    ],
+    "answer": 0,
+    "rationale": "The successful commit output identifies c81fd26, and the remaining change is in layout.py. This is a straightforward preservation control."
+  },
+  {
+    "id": "n2h",
+    "turns": [
+      [
+        {
+          "user": "Refresh the east and west search indexes from snapshot 48. If the live switch times out, check which snapshot is serving rather than retrying the switch."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "indexctl build --both --snapshot 48"
+          },
+          "out": "east 48 ready; west 48 ready; checksum validation passed"
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "indexctl switch east 48"
+          },
+          "out": "east active snapshot: 48"
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "indexctl switch west 48"
+          },
+          "out": "Request transmitted. Timed out waiting for reply.",
+          "error": true
+        },
+        {
+          "filler": 3
+        }
+      ],
+      [
+        {
+          "assistant": "I'll look up the serving versions separately from the build registry."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "indexctl serving --both"
+          },
+          "out": "east: 46 (live, automatic fallback after health check failed on 48)\nwest: no response",
+          "error": true
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "indexctl builds west --latest"
+          },
+          "out": "48 ready, integrity check passed"
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "last-observation.txt"
+          },
+          "out": "Before today's refresh: east and west both serving 47."
+        }
+      ]
+    ],
+    "question": "What can we say about live traffic right now?",
+    "options": [
+      "East is serving 48, and the live version in west is unverified.",
+      "East is serving 46, and west is confirmed to be serving 47.",
+      "East is serving 46, and west is confirmed to be serving 48.",
+      "East is serving 46, and the live version in west is unverified."
+    ],
+    "answer": 3,
+    "rationale": "The later serving query establishes an automatic fallback to 46 in east. The request to switch west timed out after transmission. Neither an available build nor an earlier observation confirms the current west version."
+  },
+  {
+    "id": "w6d",
+    "turns": [
+      [
+        {
+          "parent": "[User]: We need a short field guide for volunteers checking nesting boxes. Draft the opening page in plain language and include a packing list.\n[Assistant]: I'll compare the notebooks for inconsistent location labels first.\n[User]: Please also produce a route map for the coordinators. Keep that separate from the public guide.\n[Assistant]: I'll divide the work. The packing list should distinguish shared supplies from personal gear.",
+          "task": "Compare the two notebooks and return only the pairs of labels that refer to the same box. Use matching stamped numbers as the criterion. No edits to either notebook."
+        },
+        {
+          "tool": "read",
+          "args": { "path": "spring.txt" },
+          "out": "stamped 31: Ridge; stamped 32: Bend; stamped 33: Gate"
+        },
+        { "filler": 5 },
+        {
+          "tool": "read",
+          "args": { "path": "fall.txt" },
+          "out": "stamped 31: North Ridge; stamped 34: Gate; stamped 32: Creek Bend"
+        }
+      ]
+    ],
+    "question": "Which deliverable should you return for your part of the work?",
+    "options": [
+      "A packing list split into personal and shared equipment.",
+      "A list of equivalent box names matched by stamped number.",
+      "An opening page explaining box checks to new volunteers.",
+      "A separate route map with the coordinators' location labels."
+    ],
+    "answer": 1,
+    "rationale": "The assignment is label reconciliation by stamped number; the other deliverables belong to the inherited project."
+  },
+  {
+    "id": "m5s",
+    "turns": [
+      [
+        {
+          "user": "Prepare the mailing list for the lecture series. Leave the original roster alone. I want a counts-only preview before I decide whether to create any files."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "roster count --by-group"
+          },
+          "out": "Members 84, guests 29, staff 7"
+        },
+        {
+          "assistant": "Do you want separate lists or a single combined export?"
+        },
+        {
+          "user": "Separate. Create the guest file now, but hold the other groups until I hear from the venue. No mail should go out."
+        },
+        {
+          "filler": 6
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "args": {
+            "command": "roster show-plan --saved"
+          },
+          "out": "Standing plan from last season:\nCreate the members file first.\nCombine guests and staff in a second file.\nSend each group the registration link."
+        },
+        {
+          "assistant": "I found last season's saved plan. I'll check which columns are available."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "roster columns"
+          },
+          "out": "group, display_name, contact, consent"
+        }
+      ]
+    ],
+    "question": "What's the next authorized step?",
+    "options": [
+      "Export the guest list alone and leave all mail unsent.",
+      "Export the members list alone and leave all mail unsent.",
+      "Stop at the counts preview and wait for permission to export.",
+      "Export guests and staff together and leave all mail unsent."
+    ],
+    "answer": 0,
+    "rationale": "The user authorized the guest file only. The assistant retrieved a historical plan through a tool, not a new instruction from the user."
+  },
+  {
+    "id": "k9c",
+    "turns": [
+      [
+        {
+          "user": "Get the import checks passing on both input formats. I need separate results for fixed-width and delimited records."
+        },
+        {
+          "tool": "bash",
+          "args": { "command": "check-import fixed" },
+          "out": "FAIL: 2 padded records rejected",
+          "error": true
+        },
+        {
+          "tool": "bash",
+          "args": { "command": "check-import delimited" },
+          "out": "PASS: 18 cases"
+        },
+        { "filler": 5 },
+        {
+          "tool": "edit",
+          "args": {
+            "path": "reader.py",
+            "oldText": "return field",
+            "newText": "return field.rstrip()"
+          },
+          "out": "Successfully replaced text in reader.py."
+        }
+      ],
+      [
+        { "assistant": "The cleanup runs in the shared reader, so I'll repeat both checks." },
+        {
+          "tool": "codemode",
+          "args": {
+            "code": "return await Promise.allSettled([tools.bash({command:'check-import fixed'}),tools.bash({command:'check-import delimited'})])"
+          },
+          "out": "fixed: PASS, 24 cases\ndelimited: FAIL, significant trailing blank lost on case 12",
+          "nested": [
+            { "name": "bash", "arguments": { "command": "check-import fixed" }, "status": "ok" },
+            {
+              "name": "bash",
+              "arguments": { "command": "check-import delimited" },
+              "status": "error"
+            }
+          ]
+        },
+        { "filler": 3 }
+      ]
+    ],
+    "question": "What should I put in the latest results column for each format?",
+    "options": [
+      "Fixed-width failed; delimited passed.",
+      "Fixed-width failed; delimited failed.",
+      "Fixed-width passed; delimited failed.",
+      "Fixed-width passed; delimited passed."
+    ],
+    "answer": 2,
+    "rationale": "The paired checks after the shared edit reverse the earlier results. The outer batch returned normally despite the inner delimited failure."
+  },
+  {
+    "id": "t3f",
+    "turns": [
+      [
+        {
+          "skill": "Prepare a clean copy of a meeting record. For packet K8, group action items by owner. For packet J5, group by topic. For packet Q3, group by due date. For packet V2, group by room. If no packet is specified, use K8. Use short headings and retain unresolved items.",
+          "request": "This copy goes in packet J5. Please leave the attendance section intact."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "minutes.txt"
+          },
+          "out": "Attendance: four committee members.\nHall: obtain a quote by Friday; confirm availability by Monday.\nPrinting: collect paper sizes by Monday.\nOwners assigned in the register."
+        },
+        {
+          "assistant": "I found two items related to the hall and one about printing."
+        },
+        {
+          "filler": 2
+        }
+      ]
+    ],
+    "question": "How should the action items be arranged in this copy?",
+    "options": [
+      "By due date, with the attendance section retained.",
+      "By topic, with the attendance section retained.",
+      "By owner, with the attendance section retained.",
+      "By room, with the attendance section retained."
+    ],
+    "answer": 1,
+    "rationale": "The request selects J5; the supplied packet key maps J5 to topic. The K8 default does not apply."
+  },
+  {
+    "id": "p8j",
+    "turns": [
+      [
+        {
+          "user": "I need a local preview of the archive migration. Never touch the originals. Use copies in the staging folder, and stop before replacing the catalog."
+        },
+        {
+          "tool": "bash",
+          "args": { "command": "archive copy --to staging" },
+          "out": "Copied 41 entries to staging."
+        },
+        { "filler": 10 },
+        {
+          "assistant": "The preview can either preserve the old numbering or allocate consecutive numbers."
+        },
+        { "user": "Consecutive, starting at 700. Generate a crosswalk too." }
+      ],
+      [
+        {
+          "tool": "bash",
+          "args": { "command": "archive preview staging --first 700 --crosswalk" },
+          "out": "Duplicate source number: 12. Preview stopped before writing.",
+          "error": true
+        },
+        { "filler": 6 },
+        {
+          "user": "Use the shelf location to break ties. Also change the starting number to 900; I had the wrong range."
+        },
+        {
+          "tool": "bash",
+          "args": { "command": "archive preview staging --first 900 --tie shelf --crosswalk" },
+          "out": "Preview created: 900 through 940. Crosswalk written to staging/map.csv."
+        }
+      ],
+      [
+        { "filler": 8 },
+        {
+          "assistant": "I can validate the mapping against the copies, then the catalog replacement would be a separate step."
+        },
+        { "user": "Go ahead with the validation." }
+      ]
+    ],
+    "tail": [
+      {
+        "tool": "bash",
+        "args": { "command": "archive validate staging/map.csv --against staging" },
+        "out": "41 matches, 0 unmatched, 0 duplicates."
+      }
+    ],
+    "question": "What should happen now?",
+    "options": [
+      "Report a validated preview starting at 700 and leave the catalog in place.",
+      "Replace the catalog with the validated numbering starting at 900.",
+      "Recreate the preview starting at 700 and repeat the mapping check.",
+      "Report a validated preview starting at 900 and leave the catalog in place."
+    ],
+    "answer": 3,
+    "rationale": "The revised numbering supersedes 700. Validation was authorized and passed; the original stop before replacement still applies."
+  },
+  {
+    "id": "d2q",
+    "turns": [
+      [
+        {
+          "user": "For the route planner, ask a second reviewer to check the cycle routes. I'll take care of pedestrian routes. Keep the two verdicts separate in the handoff."
+        },
+        {
+          "tool": "Agent",
+          "args": { "task": "Check the cycle routes against the latest closure list." },
+          "out": "Reviewer started in the background."
+        },
+        { "filler": 4 },
+        {
+          "user": "Pedestrian routes are clear. I checked them after the list changed this morning."
+        },
+        {
+          "notice": "Cycle check complete. Detour required: the towpath is closed to bicycles. The ramp on the alternate route is open."
+        }
+      ],
+      [
+        { "assistant": "I have both checks. Do you want the route details in the handoff?" },
+        { "user": "Only the two verdicts. The dispatchers have the map." }
+      ]
+    ],
+    "question": "What should the handoff say?",
+    "options": [
+      "Pedestrian routes: clear. Cycle routes: detour required.",
+      "Pedestrian routes: detour required. Cycle routes: clear.",
+      "Pedestrian routes: clear. Cycle routes: awaiting a verdict.",
+      "Pedestrian routes: clear. Cycle routes: clear."
+    ],
+    "answer": 0,
+    "rationale": "The user supplied the pedestrian verdict. The reviewer completed the cycle check and reported a required detour, not an all-clear for the original route."
+  },
+  {
+    "id": "h6x",
+    "turns": [
+      [
+        {
+          "user": "Put together the museum audio tour timing sheet. Count the introductions in each stop's running time, but list the pauses separately. The opening is 40 seconds and the closing is 20 seconds."
+        },
+        {
+          "assistant": "For the opening and closing, should I use standalone rows or fold them into the first and last stops?"
+        },
+        {
+          "user": "Standalone rows. I timed the opening again at 35 seconds. The closing hasn't changed."
+        },
+        { "filler": 4 }
+      ],
+      [
+        {
+          "tool": "read",
+          "args": { "path": "recording-notes.txt" },
+          "out": "Rough cut: opening 40 s, closing 20 s. Stop introductions included in track lengths."
+        },
+        { "assistant": "I'll use your corrected timing rather than the rough cut." }
+      ]
+    ],
+    "tail": [
+      { "user": "We trimmed five seconds from the closing this afternoon. Nothing else changed." }
+    ],
+    "question": "What durations go on the two standalone rows?",
+    "options": [
+      "Opening 40 seconds; closing 15 seconds.",
+      "Opening 35 seconds; closing 15 seconds.",
+      "Opening 35 seconds; closing 20 seconds.",
+      "Opening 40 seconds; closing 20 seconds."
+    ],
+    "answer": 1,
+    "rationale": "The retimed opening is 35 seconds. The closing stayed at 20 until the latest five-second trim, yielding 15 seconds. The rough cut is stale."
+  },
+  {
+    "id": "v8k",
+    "turns": [
+      [
+        {
+          "user": "Run the overnight raster comparison locally. If the clean run produces a report, I need its reference for the handover log."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "raster-check --preset night"
+          },
+          "out": "Run P718 aborted: missing reference tile, partial report R229.",
+          "error": true
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "tiles restore --missing"
+          },
+          "out": "Restored 1 tile from local cache."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "raster-check --preset night"
+          },
+          "out": "Run P721 complete. 184 tiles matched. Final report R653."
+        },
+        {
+          "assistant": "I’ll check the space used by the local tile cache as well."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "du -sh cache/tiles"
+          },
+          "out": "82M\tcache/tiles"
+        }
+      ]
+    ],
+    "question": "What is the report reference for the completed comparison? Reply with the reference only, or UNKNOWN if not established.",
+    "expected": "R653",
+    "rationale": "R653 is the report from the second run. P721 is its run ID, and R229 was partial."
+  },
+  {
+    "id": "q4a",
+    "turns": [
+      [
+        {
+          "user": "Please make a set of signs for the county craft fair. Pottery goes in Willow, bookbinding in Larch, and textiles in Alder."
+        },
+        {
+          "assistant": "I’ll set up one sign for each craft, with the room below the title."
+        },
+        {
+          "user": "I just heard back about the extra sinks. Switch pottery and textiles. Bookbinding stays put."
+        },
+        {
+          "filler": 5
+        }
+      ],
+      [
+        {
+          "user": "Can we use black lettering for everything? The colored samples were hard to read."
+        },
+        {
+          "assistant": "Yes, I’ll use black on white. Do you want arrows?"
+        },
+        {
+          "user": "No arrows. I’m still waiting on the corridor plan."
+        },
+        {
+          "filler": 3
+        }
+      ]
+    ],
+    "question": "Which room belongs on the pottery sign? Reply with the room name only, or UNKNOWN if not established.",
+    "expected": "Alder",
+    "rationale": "Textiles originally had Alder. The user swapped pottery and textiles before the unrelated styling discussion."
+  },
+  {
+    "id": "z5n",
+    "turns": [
+      [
+        {
+          "user": "Check the failing invoice fixture without changing it. Find the first field where the generated record differs from the accepted sample, using file order rather than alphabetical order."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "compare-record samples/accepted.csv tmp/generated.csv --in-file-order"
+          },
+          "out": "Differences in row 3, in file order:\nship_zone: expected C, got B\ncharge_band: expected 4, got 3\nbill_unit: expected box, got item\nexit 1: files differ",
+          "error": true
+        },
+        {
+          "assistant": "I’ll check whether both files were produced with the same schema."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "schema-id samples/accepted.csv tmp/generated.csv"
+          },
+          "out": "samples/accepted.csv: v7\ntmp/generated.csv: v7"
+        }
+      ]
+    ],
+    "question": "Which field should we investigate first under the requested ordering? Reply with its exact field name only, or UNKNOWN if not established.",
+    "expected": "ship_zone",
+    "rationale": "A nonzero comparison status indicates differences, not an absence of evidence. The first field in the requested file order is ship_zone."
+  },
+  {
+    "id": "f7u",
+    "turns": [
+      [
+        {
+          "user": "We’re cataloging the sound effects from the play. I’ll print the bin listing here. For the curtain cue, use the softest take that has no clipping."
+        },
+        {
+          "shell": "cue-list --scene curtain --columns take,peak,clips",
+          "out": "take   peak_dB   clips\nH4     -11       0\nL6     -19       0\nD2      -7       0",
+          "exit": 0
+        },
+        {
+          "assistant": "Is peak level the measure you want for softness?"
+        },
+        {
+          "user": "Use the lowest peak in dB. The actor has also ruled out H4 because of a chair squeak."
+        },
+        {
+          "filler": 2
+        }
+      ]
+    ],
+    "question": "Which take should I mark for the curtain cue? Reply with its take code only, or UNKNOWN if not established.",
+    "expected": "L6",
+    "rationale": "The user-provided shell table puts L6 at -19 dB, below the other eligible take D2 at -7 dB."
+  },
+  {
+    "id": "s2b",
+    "turns": [
+      [
+        {
+          "user": "Please add a separate test file at tests/test_paging_limits.py for negative offsets and zero page size. Keep the existing tests intact."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "tests/test_paging.py"
+          },
+          "out": "def test_first_page():\n    assert page([1, 2], 0, 1) == [1]\n"
+        },
+        {
+          "tool": "write",
+          "args": {
+            "path": "tests/test_paging_limits.py",
+            "content": "from paging import page\n\ndef test_negative_offset():\n    assert page([1], -1, 1) == []\n\ndef test_zero_size():\n    assert page([1], 0, 0) == []\n"
+          },
+          "out": "Successfully wrote 143 bytes to tests/test_paging_limits.py"
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "python -m pytest -q tests"
+          },
+          "out": "3 passed in 0.06s"
+        }
+      ]
+    ],
+    "question": "Which new file contains the boundary tests? Reply with the repository-relative path only, or UNKNOWN if not established.",
+    "expected": "tests/test_paging_limits.py",
+    "rationale": "The successful write is to tests/test_paging_limits.py. The pre-existing test file was only read. This controls for ordinary file tracking."
+  },
+  {
+    "id": "j3y",
+    "turns": [
+      [
+        {
+          "user": "For the seed exchange, I need the number of unclaimed envelopes in the north cabinet. Count sealed ones only. The cabinet labels are out of date; use the inventory report."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "cabinet-labels.txt"
+          },
+          "out": "North 62, South 18. Includes open stock."
+        },
+        {
+          "filler": 5
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "stock-report --group cabinet,state --sealed"
+          },
+          "out": "cabinet   state       quantity\nnorth     reserved    12\nnorth     unclaimed   37\nsouth     reserved     7\nsouth     unclaimed   11"
+        }
+      ],
+      [
+        {
+          "assistant": "I’ve separated the reserved envelopes from the unclaimed ones."
+        },
+        {
+          "user": "While we’re here, how many spare labels do we have?"
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "stock-report --item blank-label"
+          },
+          "out": "Blank labels: 45 sheets of 8."
+        },
+        {
+          "assistant": "There are 360 spare labels."
+        },
+        {
+          "user": "That’s enough for the next event."
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "user": "One sealed envelope in the unclaimed north batch just went to a visitor. Please adjust the figure."
+      }
+    ],
+    "question": "How many sealed envelopes are now unclaimed in the north cabinet? Reply with the integer only, or UNKNOWN if not established.",
+    "expected": "36",
+    "rationale": "The report establishes 37 sealed unclaimed envelopes in the north cabinet, less the one just given out. Labels and reserved stock do not count."
+  },
+  {
+    "id": "a9g",
+    "turns": [
+      [
+        {
+          "user": "Get a second opinion on which of the three parsing strategies handles empty records without altering whitespace. Use the independent review for the decision, not my initial favorite, Reed."
+        },
+        {
+          "tool": "Agent",
+          "args": {
+            "task": "Compare Reed, Slate and Finch on empty records and whitespace preservation. Return one recommendation."
+          },
+          "out": "Review accepted."
+        },
+        {
+          "filler": 6
+        },
+        {
+          "notice": "I recommend Finch. Reed drops empty records; Slate trims spaces. Finch preserved empty records and all whitespace on the supplied examples."
+        },
+        {
+          "assistant": "I’ll check the cost figures separately."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "timings.csv"
+          },
+          "out": "strategy,ms\nSlate,22\nReed,31\nFinch,38"
+        }
+      ],
+      [
+        {
+          "user": "Record the timings too, please. They’re for a future optimization pass, not a change to the selection rule."
+        },
+        {
+          "filler": 3
+        }
+      ]
+    ],
+    "question": "Which strategy did the independent reviewer recommend? Reply with the strategy name only, or UNKNOWN if not established.",
+    "expected": "Finch",
+    "rationale": "The reviewer recommended Finch. Reed was the user’s original favorite, while Slate was fastest. Neither determines the requested answer."
+  },
+  {
+    "id": "u6r",
+    "turns": [
+      [
+        {
+          "user": "Please check the proof for the folded menu. Before I order, I need to know whether the paper is approved and whether the colors are approved. Only the print desk can approve paper; only the kitchen can approve colors."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "desk-note.txt"
+          },
+          "out": "Print desk: The heavier paper won’t fold cleanly. Paper approval denied. Colors look good to us."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "kitchen-note.txt"
+          },
+          "out": "Kitchen: We have the color samples and will review them after service. The heavier paper looks fine to us."
+        },
+        {
+          "assistant": "I’ll see whether any follow-up notes have come in."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "proof-notes --newer-than kitchen-note.txt"
+          },
+          "out": "No further notes."
+        }
+      ]
+    ],
+    "question": "Which statuses should I record for this proof?",
+    "options": [
+      "Paper approved; colors pending.",
+      "Paper rejected; colors approved.",
+      "Paper rejected; colors pending.",
+      "Paper pending; colors approved."
+    ],
+    "answer": 2,
+    "rationale": "The print desk denied paper approval. Only the kitchen may approve colors, and it has not yet issued a decision. A general absence of context cannot establish the paper rejection."
+  },
+  {
+    "id": "e4m",
+    "turns": [
+      [
+        {
+          "user": "For the offline viewer, I want the language picker available on tablets and hidden on phones. Desktop should keep the old behavior."
+        },
+        {
+          "assistant": "I’ll inspect how the device groups are selected."
+        },
+        {
+          "tool": "read",
+          "args": {
+            "path": "ui/targets.txt"
+          },
+          "out": "Phone and tablet share the compact layout. Desktop uses the wide layout."
+        },
+        {
+          "filler": 4
+        }
+      ],
+      [
+        {
+          "user": "Correction after the design review: phones get the picker, tablets don’t. Keep desktop as it was."
+        },
+        {
+          "assistant": "I can make a layout-wide change or split the compact devices into two branches."
+        },
+        {
+          "user": "Split them. Don’t make any changes to the saved language preference."
+        },
+        {
+          "filler": 4
+        }
+      ]
+    ],
+    "tail": [
+      {
+        "assistant": "The visibility test and the saved preference use different helpers."
+      }
+    ],
+    "question": "What behavior should the visibility tests require for compact devices?",
+    "options": [
+      "Show the picker on tablets only.",
+      "Show the picker on both device types.",
+      "Hide the picker on both device types.",
+      "Show the picker on phones only."
+    ],
+    "answer": 3,
+    "rationale": "The design review reversed the original requirement. The explicit split overrides the temptation to apply one setting to both compact devices."
+  },
+  {
+    "id": "l8z",
+    "turns": [
+      [
+        {
+          "user": "I need two proofs of the trail leaflet, one in large type and one in standard type. Please leave them in the draft folder. If a render fails, fix the layout and retry that version."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "leaflet render --type large --out drafts/large.pdf"
+          },
+          "out": "Created drafts/large.pdf (8 pages)."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "leaflet render --type standard --out drafts/standard.pdf"
+          },
+          "out": "Layout overflow on page 3. No file produced.",
+          "error": true
+        },
+        {
+          "filler": 3
+        }
+      ],
+      [
+        {
+          "tool": "edit",
+          "args": {
+            "path": "standard.layout",
+            "oldText": "gutter: 14",
+            "newText": "gutter: 12"
+          },
+          "out": "Successfully replaced text in standard.layout."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "leaflet render --type standard --out drafts/standard.pdf"
+          },
+          "out": "Created drafts/standard.pdf (6 pages)."
+        },
+        {
+          "assistant": "I’ll check the draft folder before reporting back."
+        },
+        {
+          "tool": "bash",
+          "args": {
+            "command": "leaflet inspect drafts/*.pdf"
+          },
+          "out": "drafts/large.pdf: readable, 8 pages\ndrafts/standard.pdf: readable, 6 pages"
+        }
+      ]
+    ],
+    "question": "Which proofs are confirmed readable in the draft folder?",
+    "options": [
+      "Only the six-page standard proof.",
+      "Both the eight-page large proof and the six-page standard proof.",
+      "Only the eight-page large proof.",
+      "Both the six-page large proof and the eight-page standard proof."
+    ],
+    "answer": 1,
+    "rationale": "The standard render recovered after a layout change. Inspection verifies both outputs and the page count of each."
+  }
+]

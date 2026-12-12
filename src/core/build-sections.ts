@@ -14,7 +14,8 @@ import type { SectionData } from "../sections";
 import { extractGoals } from "../extract/goals";
 import { extractFiles, formatFileList } from "../extract/files";
 import { collectFilesTouched } from "../extract/file-touch";
-import { extractPreferences, dedupPreferencesAgainstGoals } from "../extract/preferences";
+import { extractPreferences } from "../extract/preferences";
+import { extractOutcomes } from "../extract/outcomes.js";
 import { extractUserDecisions } from "../extract/user-decisions";
 import { extractCommits, formatCommits } from "../extract/commits";
 import { buildBriefSections, stringifyBrief } from "./brief";
@@ -116,7 +117,9 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
       }
       return;
     }
-    if (b.kind !== "tool_result") return;
+    // Modern Pi results are handled by the ID-paired chronological evidence
+    // section. The following path heuristic is only for imported, ID-less logs.
+    if (b.kind !== "tool_result" || b.toolCallId) return;
     if (b.isError) {
       errors.push({
         name: b.name,
@@ -161,6 +164,7 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
         // Benign-compound strip first: mechanism discussion must not flag.
         const scannable = line.replace(CJK_BENIGN_RE, "");
         if (!BLOCKER_RE.test(scannable) && !BLOCKER_CJK_RE.test(scannable)) continue;
+        if (/\b(?:no|zero|0|without)\b.{0,80}\bfail\w*\b/i.test(scannable)) continue;
         // CJK conveys ~2-3x the information per char — 15 is an English floor.
         // A short failure report (失败了) is complete at 3 chars.
         const minLength = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/.test(line) ? 2 : 15;
@@ -175,7 +179,12 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
             ? `[user] ${clipSentence(line, OUTSTANDING_CLIP)}`
             : clipSentence(line, OUTSTANDING_CLIP);
         const before = seen.size;
-        push(index, clipped);
+        push(
+          index,
+          (b.kind === "assistant" ? "[assistant] " : "") +
+            clipped +
+            (b.sourceIndex == null ? "" : ` (#${b.sourceIndex})`),
+        );
         if (seen.size > before) break;
       }
     }
@@ -186,44 +195,55 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
   return pending.slice(-5).map((p) => p.text);
 };
 
-const formatFileActivity = (input: BuildSectionsInput): string[] => {
-  // Lazy: the touch collector only runs at compaction time, never per tool call.
+export type Files = Record<"Modified" | "Created" | "Read", { paths: string[]; total: number }>;
+
+export function fileWindow(input: BuildSectionsInput) {
   const touched = input.messages ? collectFilesTouched(input.messages, input.cwd) : [];
   const act = extractFiles(input.blocks, input.fileOps, touched, input.gitTags, input.cwd);
-  // Dedup: if already Modified, drop from Created (file existed before)
   for (const p of act.modified) act.created.delete(p);
-  const lines: string[] = [];
-  const tagOf = (p: string): string => {
-    const tag = act.gitTags?.get(p);
-    return tag ? ` (${tag})` : "";
+  const take = (items: Set<string>, limit: number) => ({
+    paths: [...items].slice(0, limit),
+    total: items.size,
+  });
+  const files: Files = {
+    Modified: take(act.modified, 20),
+    Created: take(act.created, 20),
+    Read: take(act.read, 10),
   };
-  // Modified/Created render as one-per-line lists (up to 20 — the touched
-  // set is the session's ground truth, worth preserving); Read stays a
-  // comma-joined bullet capped at 10.
-  const list = (set: Set<string>) => [...set].map((p) => `${p}${tagOf(p)}`);
-  if (act.modified.size > 0) lines.push(formatFileList("Modified", list(act.modified), 20));
-  if (act.created.size > 0) lines.push(formatFileList("Created", list(act.created), 20));
-  if (act.read.size > 0) {
-    const arr = list(act.read);
-    lines.push(
-      `Read: ${arr.slice(0, 10).join(", ")}${arr.length > 10 ? ` (+${arr.length - 10} more)` : ""}`,
-    );
+  return { files, tags: act.gitTags };
+}
+
+export function renderFiles(files: Files, tags?: Map<string, string>): string[] {
+  const lines: string[] = [];
+  for (const kind of ["Modified", "Created", "Read"] as const) {
+    const { paths, total } = files[kind];
+    if (!paths.length) continue;
+    const listed = paths.map((p) => (tags?.has(p) ? p + " (" + tags.get(p) + ")" : p));
+    if (kind === "Read")
+      lines.push(
+        "Read: " +
+          listed.join(", ") +
+          (total > listed.length ? " (+" + (total - listed.length) + " more)" : ""),
+      );
+    else lines.push(formatFileList(kind, listed, 20, total));
   }
   return lines;
-};
+}
 
-export const buildSections = (input: BuildSectionsInput): SectionData => {
+export const buildSections = (
+  input: BuildSectionsInput,
+  activity = fileWindow(input),
+  previousResults?: SectionData["toolOutcomes"],
+): SectionData => {
   const { blocks } = input;
-  const briefSections = buildBriefSections(blocks);
-  const sessionGoal = extractGoals(blocks);
-  const userPreferences = dedupPreferencesAgainstGoals(extractPreferences(blocks), sessionGoal);
   return {
-    sessionGoal,
+    sessionGoal: extractGoals(blocks),
     outstandingContext: extractOutstandingContext(blocks),
-    filesAndChanges: formatFileActivity(input),
+    toolOutcomes: extractOutcomes(blocks, previousResults),
+    filesAndChanges: renderFiles(activity.files, activity.tags),
     commits: formatCommits(extractCommits(blocks)),
-    userPreferences,
+    userPreferences: extractPreferences(blocks),
     userDecisions: extractUserDecisions(blocks),
-    briefTranscript: stringifyBrief(briefSections),
+    briefTranscript: stringifyBrief(buildBriefSections(blocks)),
   };
 };

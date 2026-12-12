@@ -96,7 +96,7 @@ interface CompiledTerm {
 }
 
 const compileTerms = (terms: string[]): CompiledTerm[] =>
-  terms.map((term) => ({ term, pattern: compileTerm(term) }));
+  terms.map((term) => ({ term, pattern: new RegExp(compileTerm(term).source, "gi") }));
 
 /** Build a matcher over per-term patterns — matches first available term. */
 const snippetRegex = (terms: string[]): RegExp => {
@@ -232,15 +232,6 @@ const queryTerms = (raw: string): string[] => {
   return terms.length > 0 ? terms : parts;
 };
 
-/** Count how many distinct terms match the haystack. */
-const countMatches = (hay: string, compiled: CompiledTerm[]): number => {
-  let count = 0;
-  for (const c of compiled) {
-    if (c.pattern.test(hay)) count++;
-  }
-  return count;
-};
-
 // ── BM25+ scoring ──
 const BM25_K = 1.2;
 const BM25_B = 0.75;
@@ -248,7 +239,7 @@ const BM25_DELTA = 0.5; // BM25+ lower-bound floor for matched terms
 
 /** Count occurrences of a regex pattern in text. */
 const termFreq = (text: string, pattern: RegExp): number => {
-  const matches = text.match(new RegExp(pattern.source, "gi"));
+  const matches = text.match(pattern);
   return matches ? matches.length : 0;
 };
 
@@ -258,34 +249,35 @@ interface BM25Context {
   df: Map<string, number>; // term -> number of docs containing it
 }
 
-/** Precompute IDF and avgDl across all docs. */
-const buildBM25Context = (docs: string[], compiled: CompiledTerm[]): BM25Context => {
-  const n = docs.length;
-  const df = new Map<string, number>();
-  let totalLen = 0;
+/** Populated only on immutable, digest-verified worker rows. File mode
+ * searches a different document and must never share hybrid lengths. */
+export interface DocumentLengths {
+  file?: number;
+  hybrid?: number;
+}
 
-  for (const doc of docs) {
-    totalLen += estimateWordCount(doc);
-    for (const c of compiled) {
-      if (c.pattern.test(doc)) {
-        df.set(c.term, (df.get(c.term) ?? 0) + 1);
-      }
-    }
+// Equivalent to split(/\s+/).length for ASCII, without allocating an array
+// of every word in each tool result. Preserve the full Unicode/CJK estimator.
+const documentLength = (doc: string): number => {
+  let length = 1;
+  let previousSpace = false;
+  for (let i = 0; i < doc.length; i++) {
+    const code = doc.charCodeAt(i);
+    if (code > 127) return estimateWordCount(doc);
+    const space = code === 32 || (code >= 9 && code <= 13);
+    if (space && !previousSpace) length++;
+    previousSpace = space;
   }
-
-  return { n, avgDl: totalLen / Math.max(n, 1), df };
+  return length;
 };
 
+type Frequency = { term: string; tf: number };
 /** BM25+ score for a single doc against query terms. */
-const bm25Score = (doc: string, compiled: CompiledTerm[], ctx: BM25Context): number => {
-  const dl = estimateWordCount(doc);
+const bm25Score = (frequencies: Frequency[], dl: number, ctx: BM25Context): number => {
   let score = 0;
 
-  for (const c of compiled) {
-    const tf = termFreq(doc, c.pattern);
-    if (tf === 0) continue;
-
-    const docFreq = ctx.df.get(c.term) ?? 0;
+  for (const { term, tf } of frequencies) {
+    const docFreq = ctx.df.get(term) ?? 0;
     // IDF: log((N - df + 0.5) / (df + 0.5) + 1)
     const idf = Math.log((ctx.n - docFreq + 0.5) / (docFreq + 0.5) + 1);
     // TF saturation with length normalization + BM25+ delta floor
@@ -505,10 +497,7 @@ export interface SearchTuning {
 const BM25_RELATIVE_FLOOR = 0.2;
 const SEARCH_RESULT_CAP = 50;
 
-const applyRelativeFloor = (
-  scored: Array<{ hit: SearchHit; score: number }>,
-  floor: number,
-): Array<{ hit: SearchHit; score: number }> => {
+const applyRelativeFloor = <T extends { score: number }>(scored: T[], floor: number): T[] => {
   if (scored.length === 0 || scored[0].score <= 0) return scored;
   const topScore = scored[0].score;
   return scored.filter(({ score }) => score >= topScore * floor);
@@ -530,6 +519,7 @@ export const searchEntriesDetailed = (
   query?: string,
   tuning?: SearchTuning,
   mode?: RecallMode,
+  lengths?: DocumentLengths[],
 ): SearchResult => {
   if (!query?.trim()) return { hits: entries, totalBeforeCap: entries.length, truncated: false };
 
@@ -549,45 +539,51 @@ export const searchEntriesDetailed = (
   const compiled = compileTerms(terms);
   const snipRe = snippetRegex(terms);
 
-  // Build all docs for BM25 context (cache fullText to avoid recomputing)
-  const docs: string[] = [];
-  const fullTextCache: string[] = [];
+  const df = new Map<string, number>();
+  const matches: Array<{ i: number; dl: number; frequencies: Frequency[] }> = [];
+  let total = 0;
+  const key = mode === "file" ? "file" : "hybrid";
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
-    const msg = messages[i];
-    const text = msg ? fullText(msg, mode) : e.summary;
-    fullTextCache.push(text);
-    const filePart = e.files?.join(" ") ?? "";
-    docs.push(`${e.role} ${text} ${filePart}`);
+    const text = messages[i] ? fullText(messages[i], mode) : e.summary;
+    const doc = `${e.role} ${text} ${e.files?.join(" ") ?? ""}`;
+    const row = lengths?.[i];
+    const dl = row ? (row[key] ??= documentLength(doc)) : documentLength(doc);
+    total += dl;
+    // Keep only frequencies, not another flattened copy of the full transcript.
+    const frequencies: Frequency[] = [];
+    for (const c of compiled) {
+      const tf = termFreq(doc, c.pattern);
+      if (!tf) continue;
+      frequencies.push({ term: c.term, tf });
+      df.set(c.term, (df.get(c.term) ?? 0) + 1);
+    }
+    if (frequencies.length) matches.push({ i, dl, frequencies });
   }
-
-  const ctx = buildBM25Context(docs, compiled);
-
-  const scored: Array<{ hit: SearchHit; score: number }> = [];
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i];
-    const hay = docs[i];
-    const mc = countMatches(hay, compiled);
-    if (mc === 0) continue;
-    const score = bm25Score(hay, compiled, ctx);
-    const text = fullTextCache[i];
-    const snip = lineSnippet(text, snipRe);
-    const fileMatches = computeFileMatches(messages[i], terms);
-    const extra = fileMatches.length > 0 ? { fileMatches } : {};
-    scored.push({
-      hit: { ...e, snippet: snip, matchCount: mc, ...extra },
-      score,
-    });
-  }
-
-  // Sort by BM25 score desc (term coverage flows through matchCount + score)
+  const ctx = { n: entries.length, avgDl: total / Math.max(1, entries.length), df };
+  const scored = matches.map(({ i, dl, frequencies }) => ({
+    hit: { ...entries[i], matchCount: frequencies.length },
+    score: bm25Score(frequencies, dl, ctx),
+    i,
+  }));
   scored.sort((a, b) => b.score - a.score);
   const effectiveTermCount = new Set(compiled.map((c) => c.term.toLowerCase())).size;
   const floored = effectiveTermCount >= 2 ? applyRelativeFloor(scored, relativeFloor) : scored;
-  return capHits(
+  // Snippet extraction can scan and split every line of a long tool result.
+  // Ranking doesn't use it, so do that work only for hits we actually return.
+  const result = capHits(
     floored.map((s) => s.hit),
     cap,
   );
+  for (let j = 0; j < result.hits.length; j++) {
+    const { i } = floored[j];
+    const text = messages[i] ? fullText(messages[i], mode) : entries[i].summary;
+    const hit = result.hits[j];
+    hit.snippet = lineSnippet(text, snipRe);
+    const files = computeFileMatches(messages[i], terms);
+    if (files.length) hit.fileMatches = files;
+  }
+  return result;
 };
 
 export const searchEntries = (

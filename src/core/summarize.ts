@@ -1,24 +1,21 @@
-/**
- * Pi-vcc compile entry — orchestrates normalization → noise filtering → section building.
- *
- * Upstream: https://github.com/sting8k/pi-vcc (src/core/summarize.ts)
- * Modified by pi-blackhole:
- * - threads touchMessages/cwd into buildSections for file-touch attribution
- *   (src/extract/file-touch.ts); merge logic otherwise unchanged.
- */
+/** Compile fresh evidence once. Store bounded records alongside the rendered
+ * summary so the next cut needn't treat pasted text as section syntax. */
 import type { Message } from "@earendil-works/pi-ai";
 import type { FileOps } from "../types";
 import { normalize } from "./normalize";
 import { filterNoise } from "./filter-noise";
-import { buildSections } from "./build-sections";
-import { formatFileList } from "../extract/files";
-import { MAX_GOALS } from "../extract/goals";
+import { buildSections, fileWindow, renderFiles, type Files } from "./build-sections";
+import { userSources } from "./user-sources.js";
+import type { SectionData } from "../sections.js";
+import { MAX_GOALS, fitQuotes } from "../extract/goals";
+import { selectOutcomes } from "../extract/outcomes.js";
 import { MAX_DECISIONS } from "../extract/user-decisions";
 import { formatSummary, capBrief, RECALL_NOTE, wrapLongLines } from "./format";
 
 export interface CompileInput {
   messages: Message[];
   previousSummary?: string;
+  previousState?: unknown;
   fileOps?: FileOps;
   /**
    * Raw (pre-convertToLlm) session messages for file-touch attribution.
@@ -39,6 +36,11 @@ export interface CompileInput {
 }
 
 const HEADER_NAMES = [
+  "Recent user messages",
+  "Earlier reports (not current status)",
+  "Tool results (historical)",
+  "Earlier preference quotes",
+  "Earlier summary (unverified)",
   "Session Goal",
   "Files And Changes",
   "Commits",
@@ -140,127 +142,14 @@ const briefOf = (text: string): string => {
   return text.slice(idx + SEPARATOR.length).trim();
 };
 
-/** Merge a header section */
-const mergeHeaderSection = (header: string, prev: string, fresh: string): string => {
-  // Outstanding Context is volatile -- always use fresh only
-  if (header === "Outstanding Context") return fresh;
-
-  // Files And Changes: merge by category (Modified/Created/Read), dedup paths.
-  // Called with FULL summaries, so the generic empty-fresh guard must not run:
-  // returning the whole `prev` summary here duplicates every other section and
-  // the brief (issue #215). mergeFileLines("", "") is "" and treats one-sided
-  // input as the merge result.
-  if (header === "Files And Changes") {
-    return mergeFileLines(extractSection(prev, header), extractSection(fresh, header));
-  }
-  if (!prev) return fresh;
-  if (!fresh) return prev;
-
-  // Session Goal, User Preferences: line-level dedup, cap
-  const isClean = (l: string) =>
-    l.startsWith("- ") && !l.includes("<skill") && !l.includes("</skill");
-  const prevLines = prev.split("\n").filter(isClean);
-  const freshLines = fresh.split("\n").filter(isClean);
-  // Dedup by goal text, ignoring the volatile `(#N)` index suffix, and let a
-  // goal re-asked in the fresh window move to the recent end. Otherwise a
-  // repeated goal keeps its old position and the recency cap can drop it even
-  // though the user just asked for it again.
-  // The volatile `(#N)` source index is a goal concept only; other sections
-  // may legitimately contain labels like "Track (#1)" and "Track (#2)".
-  // Scope-change markers key on the full line: each one labels a different
-  // block, so collapsing them by suffix would relabel older goals.
-  const isMarker = (line: string) => /^-\s*\[Scope change\]/.test(line);
-  const keyOf = (line: string) => {
-    if (isMarker(line)) return line;
-    return header === "Session Goal" ? line.replace(/\s*\(#\d+\)$/, "") : line;
-  };
-  const freshKeys = new Set(freshLines.map(keyOf));
-  const seen = new Set<string>();
-  const combined: string[] = [];
-  // A marker is a label, not a duplicate goal: when the fresh window re-emits
-  // the same marker, keep the earlier occurrence in place (dedup below drops
-  // the fresh copy) so goals it already labels are not left behind it.
-  const retained = prevLines.filter((line) => isMarker(line) || !freshKeys.has(keyOf(line)));
-  for (const line of [...retained, ...freshLines]) {
-    const key = keyOf(line);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    combined.push(line);
-  }
-  const CAP =
-    header === "User Decisions"
-      ? MAX_DECISIONS
-      : header === "Session Goal"
-        ? MAX_GOALS
-        : header === "Commits"
-          ? 8
-          : 15;
-  // All sections keep the most recent items: fresh overrides stale. Session
-  // Goal used to keep the *first* CAP items so the original first message
-  // persisted, but that froze the section permanently once it filled up — a
-  // long session kept re-injecting its original goals and never saw later
-  // pivots (e.g. a rename or a new phase) after a compaction.
-  let capped = combined;
-  // Scope-change markers label the goals that follow them; they are not goals
-  // and do not consume a goal slot. Keep CAP goals and pull in the marker that
-  // labels the retained window so a goal never loses its label.
-  const goalCount = combined.filter((line) => !isMarker(line)).length;
-  if (goalCount > CAP) {
-    let kept = 0;
-    let start = 0;
-    for (let i = combined.length - 1; i >= 0; i--) {
-      if (!isMarker(combined[i])) {
-        if (kept === CAP) {
-          start = i + 1;
-          break;
-        }
-        kept++;
-      }
-      start = i;
-    }
-    const window = combined.slice(start);
-    if (isMarker(combined[start])) {
-      capped = window;
-    } else {
-      // The window starts inside a marked block: prepend its label without
-      // dragging back the goals that were just dropped from the same block.
-      let marker: string | undefined;
-      for (let i = start - 1; i >= 0; i--) {
-        if (isMarker(combined[i])) {
-          marker = combined[i];
-          break;
-        }
-      }
-      capped = marker === undefined ? window : [marker, ...window];
-    }
-  }
-  if (capped.length === 0) return "";
-  return `[${header}]\n${capped.join("\n")}`;
-};
-
-/** Merge Files And Changes by category, dedup paths across compactions. */
-
-/**
- * Git word-tag suffix appended by the fresh compile ("src/a.ts (staged)").
- * Tags from the previous summary are stripped (stale point-in-time state);
- * fresh-window tags survive.
- */
+/** Do not carry yesterday's working-tree status into the next snapshot. */
 const GIT_TAG_SUFFIX_RE =
   /\s+\((?:staged|unstaged|new|renamed|deleted|conflicted|staged,unstaged)\)\s*$/;
 
-/**
- * Add one header-rest or continuation line to the merged map, splitting on
- * top-level commas — a git word tag can contain one ("a.ts
- * (staged,unstaged)"); splitting inside the parens yields partial keys
- * ("a.ts (staged", "unstaged)") that defeat the prev/fresh dedup and
- * duplicate the file on re-touch. New-shape list lines hold a single
- * (comma-terminated) path, so the split is a no-op for them — including
- * after wrapLineWithContinuation fragments are reassembled by mergeFileLines.
- */
+/** Older lists can have multiple paths per line, and commas in git tags. */
 const addEntries = (
   merged: Record<string, Map<string, string>>,
   cat: string,
-  isFresh: boolean,
   rest: string,
 ): void => {
   const text = rest.replace(/\s*\(\+\d+ more\)\s*$/, "");
@@ -271,11 +160,7 @@ const addEntries = (
     if (!trimmed) continue;
     const key = trimmed.replace(GIT_TAG_SUFFIX_RE, "");
     const map = merged[cat];
-    if (!map.has(key)) {
-      // Fresh entries keep their tags; prev-only entries store the
-      // stripped key — prev tags are stale point-in-time state.
-      map.set(key, isFresh ? trimmed : key);
-    }
+    if (!map.has(key)) map.set(key, key);
   }
 };
 
@@ -309,9 +194,8 @@ const appendFragment = (fragment: string, next: string): string => {
   return fragment + next;
 };
 
-export const mergeFileLines = (prev: string, fresh: string): string => {
+function legacyFiles(prev: string): Files {
   const categories = ["Modified", "Created", "Read"] as const;
-  // stripped path → display string; prev inserted first, fresh display wins
   const merged: Record<string, Map<string, string>> = {};
   for (const cat of categories) merged[cat] = new Map();
 
@@ -328,15 +212,10 @@ export const mergeFileLines = (prev: string, fresh: string): string => {
   //   (entries carry trailing commas, so a hard-wrapped path's physical
   //   fragments reassemble into the single logical entry they came from)
   // - legacy: "- Modified: a, b (staged), c (+N more)" comma-joined
-  // Fresh entries are recency-ordered (most recent first) and prev entries
-  // follow in stored order, so the keep-first cap below retains the most
-  // recent files instead of letting stale prev entries crowd out fresh
-  // touches. Fresh display (with current git tags) wins ties by insertion
-  // order — prev never overwrites an already-seen key.
   const headerRe = /^- (Modified|Created|Read)( \(\d+\))?:(.*)$/;
   const moreRe = /^\(\+\d+ more\)$/;
-  for (const text of [fresh, prev]) {
-    const isFresh = text === fresh;
+  {
+    const text = prev;
     let current: string | null = null;
     let fragment = "";
     let listed = 0;
@@ -350,7 +229,7 @@ export const mergeFileLines = (prev: string, fresh: string): string => {
       const parts = body.split(/,(?![^()]*\))/).filter((p) => p.trim());
       listed += parts.length;
       if (more) bumpTotal(current, parts.length + Number(more[1]));
-      addEntries(merged, current, isFresh, fragment);
+      addEntries(merged, current, fragment);
       fragment = "";
     };
     for (const line of text.split("\n")) {
@@ -392,126 +271,161 @@ export const mergeFileLines = (prev: string, fresh: string): string => {
 
   const preservedTotal = (cat: string): number => Math.max(totals[cat] ?? 0, merged[cat].size);
 
-  const lines: string[] = [];
-  if (merged.Modified.size > 0)
-    lines.push(
-      `- ${formatFileList("Modified", [...merged.Modified.values()], 20, preservedTotal("Modified"))}`,
+  const group = (kind: string) => ({
+    paths: [...merged[kind].values()],
+    total: preservedTotal(kind),
+  });
+  return { Modified: group("Modified"), Created: group("Created"), Read: group("Read") };
+}
+
+export interface HandoffState extends Omit<SectionData, "filesAndChanges" | "outstandingContext"> {
+  version: 1;
+  files: Files;
+}
+
+const strings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((x) => typeof x === "string");
+function isHandoff(value: unknown): value is HandoffState {
+  if (!value || typeof value !== "object") return false;
+  const s = value as Partial<HandoffState>;
+  return (
+    s.version === 1 &&
+    typeof s.briefTranscript === "string" &&
+    strings(s.sessionGoal) &&
+    strings(s.commits) &&
+    Array.isArray(s.toolOutcomes) &&
+    s.toolOutcomes.every(
+      (row) =>
+        row &&
+        typeof row.line === "string" &&
+        typeof row.evidence === "boolean" &&
+        (row.failedCommand === undefined || typeof row.failedCommand === "string"),
+    ) &&
+    strings(s.userDecisions) &&
+    strings(s.userPreferences) &&
+    strings(s.previousClaims) &&
+    (["Modified", "Created", "Read"] as const).every((k) => {
+      const g = s.files?.[k];
+      return !!g && strings(g.paths) && Number.isSafeInteger(g.total) && g.total >= g.paths.length;
+    })
+  );
+}
+
+/** Read old rendered summaries only at the migration boundary. Do not assign
+ * earlier inferred goals/preferences to the user on the strength of a header. */
+function migrate(text: string): HandoffState {
+  const s = stripRecallNotes(stripOMContent(text));
+  const header = startsWithHeader(s) ? s.split(SEPARATOR, 1)[0] : "";
+  const list = (name: string) =>
+    sectionOf(header, name)
+      .split("\n")
+      .filter((l) => l.startsWith("- "))
+      .map((l) => l.slice(2));
+  return {
+    version: 1,
+    files: legacyFiles(extractSection(header, "Files And Changes")),
+    sessionGoal: list("Recent user messages"),
+    previousClaims: [
+      ...list("Earlier summary (unverified)"),
+      ...list("User Preferences"),
+      ...list("Session Goal"),
+      ...list("Commits")
+        .slice(-8)
+        .map((v) => "Commit claim: " + v),
+    ].filter((s) => !s.startsWith("[Scope change]")),
+    userPreferences: list("Earlier preference quotes"),
+    userDecisions: list("User Decisions"),
+    commits: [],
+    toolOutcomes: list("Tool results (historical)").map((line) => ({ line, evidence: true })),
+    briefTranscript: briefOf(s),
+  };
+}
+
+function combineFiles(prev: Files, fresh: Files): Files {
+  const excluded = new Set<string>();
+  const merge = (k: keyof Files, limit: number) => {
+    const paths = [...new Set([...fresh[k].paths, ...prev[k].paths])].filter(
+      (p) => !excluded.has(p),
     );
-  if (merged.Created.size > 0)
-    lines.push(
-      `- ${formatFileList("Created", [...merged.Created.values()], 20, preservedTotal("Created"))}`,
-    );
-  if (merged.Read.size > 0) {
-    const arr = [...merged.Read.values()];
-    const readTotal = preservedTotal("Read");
-    lines.push(
-      `- Read: ${arr.slice(0, 10).join(", ")}${readTotal > 10 ? ` (+${readTotal - 10} more)` : ""}`,
-    );
+    if (k === "Modified") for (const p of paths) excluded.add(p);
+    return {
+      paths: paths.slice(0, limit),
+      total: Math.max(paths.length, prev[k].total, fresh[k].total),
+    };
+  };
+  return {
+    Modified: merge("Modified", 20),
+    Created: merge("Created", 20),
+    Read: merge("Read", 10),
+  };
+}
+
+function recent(items: string[], limit: number, byText = false) {
+  const seen = new Map<string, string>();
+  for (const value of items) {
+    const key = byText ? value.replace(/\s+\(#\d+\)$/, "").toLowerCase() : value;
+    seen.delete(key);
+    seen.set(key, value);
   }
-  if (lines.length === 0) return "";
-  return `[Files And Changes]\n${lines.join("\n")}`;
-};
+  return [...seen.values()].slice(-limit);
+}
 
-const mergeBriefTranscript = (prev: string, fresh: string): string => {
-  if (!prev) return fresh;
-  if (!fresh) return prev;
-  return prev + "\n\n" + fresh;
-};
-
-const mergePrevious = (prev: string, fresh: string): string => {
-  // Header-shaped lines inside a headerless transcript are content, not
-  // sections. Only scan sources that actually start with a VCC header block;
-  // otherwise a quoted "[Session Goal]" line in the transcript would be
-  // promoted into the merged header and duplicated.
-  const prevSource = startsWithHeader(prev) ? prev : "";
-  const freshSource = startsWithHeader(fresh) ? fresh : "";
-
-  // Merge header sections
-  const headers = HEADER_NAMES.map((header) => {
-    // Files And Changes must NOT use sectionOf — it rejoins continuation lines
-    // and destroys the multi-line list format needed for correct merge parsing.
-    // Pass full summaries; mergeFileLines extracts the section itself.
-    if (header === "Files And Changes") {
-      return mergeHeaderSection(header, prevSource, freshSource);
-    }
-    const freshSec = sectionOf(freshSource, header);
-    const prevSec = sectionOf(prevSource, header);
-    return mergeHeaderSection(header, prevSec, freshSec);
-  }).filter(Boolean);
-
-  // Merge brief transcript
-  const prevBrief = briefOf(prev);
-  const freshBrief = briefOf(fresh);
-  const mergedBrief = mergeBriefTranscript(prevBrief, freshBrief);
-
-  const parts: string[] = [];
-  if (headers.length > 0) {
-    parts.push(headers.join("\n\n"));
-  }
-  if (mergedBrief) {
-    parts.push(capBrief(mergedBrief));
-  }
-
-  return parts.join(SEPARATOR);
-};
-
-const compileFresh = (
-  input: Pick<
-    CompileInput,
-    "messages" | "fileOps" | "sourceIndices" | "touchMessages" | "cwd" | "gitTags"
-  >,
-): string => {
-  const blocks = filterNoise(normalize(input.messages, input.sourceIndices));
-  const data = buildSections({
+function freshData(input: CompileInput, prior?: HandoffState) {
+  const blocks = filterNoise(userSources(normalize(input.messages, input.sourceIndices)));
+  const source = {
     blocks,
     messages: input.touchMessages ?? input.messages,
     fileOps: input.fileOps,
     cwd: input.cwd,
     gitTags: input.gitTags,
-  });
-  return formatSummary(data);
-};
+  };
+  const activity = fileWindow(source);
+  return { data: buildSections(source, activity, prior?.toolOutcomes), ...activity };
+}
 
-/** Build one fresh immutable VCC segment. It never reads an older summary. */
+/** One immutable append segment, without mutable recall or previous context. */
 export const compileSegment = (
-  input: Pick<
-    CompileInput,
-    "messages" | "fileOps" | "sourceIndices" | "touchMessages" | "cwd" | "gitTags"
-  >,
-): string => {
-  const fresh = compileFresh(input);
-  return fresh ? wrapLongLines(fresh) : "";
-};
+  input: Omit<CompileInput, "previousSummary" | "previousState">,
+): string => formatSummary(freshData(input).data);
 
-export const compile = (input: CompileInput): string => {
-  const fresh = compileFresh(input);
+export function compileHandoff(input: CompileInput, includeSegment = false) {
+  const prev =
+    input.previousSummary && isHandoff(input.previousState)
+      ? input.previousState
+      : migrate(input.previousSummary ?? "");
+  const { data, files, tags } = freshData(input, prev);
+  const sessionGoal = fitQuotes([...prev.sessionGoal, ...data.sessionGoal]);
+  const state: HandoffState = {
+    version: 1,
+    sessionGoal,
+    files: combineFiles(prev.files, files),
+    previousClaims:
+      sessionGoal.length >= MAX_GOALS
+        ? []
+        : recent(prev.previousClaims ?? [], MAX_GOALS - sessionGoal.length),
+    userPreferences: recent([...prev.userPreferences, ...data.userPreferences], 10, true),
+    commits: recent([...prev.commits, ...data.commits], 8),
+    userDecisions: recent([...prev.userDecisions, ...data.userDecisions], MAX_DECISIONS),
+    toolOutcomes: selectOutcomes([...(prev.toolOutcomes ?? []), ...(data.toolOutcomes ?? [])]),
+    briefTranscript: capBrief(
+      [prev.briefTranscript, data.briefTranscript].filter(Boolean).join("\n\n"),
+    ),
+  };
+  const rendered = formatSummary({
+    ...state,
+    filesAndChanges: renderFiles(state.files, tags),
+    outstandingContext: data.outstandingContext,
+  });
+  const footer = rendered ? wrapLongLines(RECALL_NOTE) : "";
+  const summary = rendered ? rendered + SEPARATOR + footer : "";
+  // Reuse the same selected fresh evidence (including retries of a prior
+  // failure), but never copy the previous window into the new append segment.
+  const segment = includeSegment ? formatSummary(data) : "";
+  return { summary, state, body: rendered, footer, segment };
+}
 
-  // Strip OM content first (## Reflections / ## Observations + preamble),
-  // then strip ALL recall notes from the previous summary using paragraph-level
-  // matching. Order matters: OM sections appear before the recall note in the
-  // stored summary, so we must remove them first to avoid leaving the recall
-  // stripper with fragments.
-  let prev = input.previousSummary ? stripOMContent(input.previousSummary) : undefined;
-  prev = prev ? stripRecallNotes(prev) : undefined;
-  const merged = prev ? mergePrevious(prev, fresh) : fresh;
-  if (!merged) return "";
-  // Defensive: remove any recall notes that survived the above (e.g. nested
-  // inside the brief transcript after a prior merge).
-  const cleaned = stripRecallNotes(merged);
-  return wrapLongLines(cleaned + SEPARATOR + RECALL_NOTE);
-};
+export const compile = (input: CompileInput): string => compileHandoff(input).summary;
 
-/**
- * Strip ALL recall-note paragraphs from text using paragraph-level matching.
- *
- * The recall note is identified by the sentence:
- *   "The conversation before this point has been compacted"
- *
- * After wrapLongLines runs, the recall note may be split across multiple lines,
- * so exact string matching against RECALL_NOTE fails. Instead, split the text
- * into paragraphs (double-newline boundaries) and drop any paragraph that
- * contains the identifying sentence.
- */
 const RECALL_NOTE_MARKER = "The conversation before this point has been compacted";
 
 /** Return the one mutable recall-note paragraph from a complete summary. */

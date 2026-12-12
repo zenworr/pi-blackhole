@@ -10,13 +10,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, estimateTokens } from "@earendil-works/pi-coding-agent";
 import { writeFileSync } from "fs";
-import {
-  compile,
-  compileSegment,
-  extractRecallNote,
-  stripOMContent,
-  stripRecallNotes,
-} from "../core/summarize";
+import { compile, compileHandoff } from "../core/summarize";
 import {
   buildAppendOnlyDetails,
   coverageForMessages,
@@ -46,10 +40,12 @@ import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
 import { findLastCompactionIndex } from "../om/ledger/progress.js";
 import { effectiveBranch } from "../core/effective-branch.js";
 import { CONTEXT_LABEL } from "../core/normalize.js";
+import { RESUME_NOTE } from "./compaction-context.js";
 import type { Entry } from "../om/ledger/types.js";
 
 /** Count the actual host wrapper, not only the summary's text. */
 const summaryContextTokens = (summary: string): number =>
+  estimateStringTokens(RESUME_NOTE) +
   convertToLlm([{ role: "compactionSummary", summary, tokensBefore: 0, timestamp: 0 }]).reduce(
     (sum, message) => sum + estimateTokens(message),
     0,
@@ -171,6 +167,11 @@ function conversationMessage(entry: Entry) {
 }
 
 function summaryMessages(message: Parameters<typeof convertToLlm>[0][number]) {
+  // Model conversion would relabel shell output as user-authored text.
+  if (message.role === "bashExecution")
+    return message.excludeFromContext
+      ? []
+      : [message as unknown as ReturnType<typeof convertToLlm>[number]];
   const converted = convertToLlm([message]);
   if (message.role !== "custom" && message.role !== "branchSummary") return converted;
   const label =
@@ -592,6 +593,12 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       }
     }
 
+    const priorCut = branchEntries[findLastCompactionIndex(branchEntries)];
+    const priorDetails = priorCut?.details as { compactor?: string; handoff?: unknown } | undefined;
+    const previousState =
+      priorDetails?.compactor === "blackhole" && priorCut.summary === preparation.previousSummary
+        ? priorDetails.handoff
+        : undefined;
     const pressureEnabled = omRuntime.config.contextPressureFallback === "vcc";
     let pressureBridged = false;
     if (pressureEnabled) {
@@ -632,10 +639,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
           const summary = compile({
             messages,
             previousSummary: preparation.previousSummary,
-            fileOps: {
-              readFiles: [...preparation.fileOps.read],
-              modifiedFiles: [...preparation.fileOps.written, ...preparation.fileOps.edited],
-            },
+            previousState,
             cwd: ctx.cwd ?? process.cwd(),
           });
           const projectionBoundary =
@@ -842,33 +846,29 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       smartFromKeep: 1,
     };
 
-    const fileOps = {
-      readFiles: [...preparation.fileOps.read],
-      modifiedFiles: [...preparation.fileOps.written, ...preparation.fileOps.edited],
-    };
+    // Pi seeds include failed attempts and may describe a different cut.
+    // Use the tool results from the selected window.
     // Git working-tree tags for fresh-window annotations; empty (no
     // annotations) outside a repo or if git fails.
     const gitTags = loadGitFileTags(ctx.cwd ?? process.cwd());
-    const summary = compile({
-      messages,
-      previousSummary: preparation.previousSummary,
-      fileOps,
-      sourceIndices,
-      touchMessages: agentMessages,
-      cwd: ctx.cwd ?? process.cwd(),
-      gitTags,
-    });
-    const freshSegmentSummary =
-      omRuntime.config.compactionSummaryMode === "append"
-        ? compileSegment({
-            messages,
-            fileOps,
-            sourceIndices,
-            touchMessages: agentMessages,
-            cwd: ctx.cwd ?? process.cwd(),
-            gitTags,
-          })
-        : "";
+    const {
+      summary,
+      state: handoff,
+      body: aggregateSummary,
+      segment: freshSegmentSummary,
+      footer,
+    } = compileHandoff(
+      {
+        messages,
+        previousSummary: preparation.previousSummary,
+        previousState,
+        sourceIndices,
+        touchMessages: agentMessages,
+        cwd: ctx.cwd ?? process.cwd(),
+        gitTags,
+      },
+      omRuntime.config.compactionSummaryMode === "append",
+    );
 
     const branchIds = branchEntries.map((e: any) => e.id);
     const cutIdx = branchIds.indexOf(firstKeptEntryId);
@@ -1093,7 +1093,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         agentSelectedIds,
         firstKeptEntryId,
       );
-      const aggregateSummary = stripRecallNotes(stripOMContent(summary)).trim();
       const hasPriorCompaction = branchEntries.some((entry) => entry.type === "compaction");
       const hasCompletePreviousSummary =
         !hasPriorCompaction || Boolean(preparation.previousSummary);
@@ -1103,7 +1102,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         aggregateSummary.length > 0 &&
         hasCompletePreviousSummary
       ) {
-        const trailingSummary = [extractRecallNote(summary), omContent]
+        const trailingSummary = [footer, omContent]
           .map((part) => part.trim())
           .filter((part) => part.length > 0)
           .join("\n\n");
@@ -1193,10 +1192,12 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
           },
         ],
       );
-      const summaryTokens = convertToLlm(candidateMessages).reduce(
-        (total, message) => total + estimateTokens(message),
-        0,
-      );
+      const summaryTokens =
+        estimateStringTokens(RESUME_NOTE) +
+        convertToLlm(candidateMessages).reduce(
+          (total, message) => total + estimateTokens(message),
+          0,
+        );
       const rawTokens = (keptIdx >= 0 ? branchEntries.slice(keptIdx) : []).reduce(
         (total, entry) => total + estimateEntryTokens(entry),
         0,
@@ -1219,6 +1220,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         summary: fallbackSummary,
         details: {
           ...details,
+          handoff,
           "om.folded": omDetails,
           ...(effectiveTailBehavior === "unobserved" || pressureEnabled
             ? { "om.preserveSourceHistory": true }

@@ -15,7 +15,7 @@ describe("compile", () => {
         assistantText("Found the issue.\n1. Fix validation"),
       ],
     });
-    expect(r).toContain("[Session Goal]");
+    expect(r).toContain("[Recent user messages]");
     expect(r).toContain("Fix login bug");
     expect(r).toContain("---");
     expect(r).toContain("[user]\nFix login bug");
@@ -48,14 +48,12 @@ describe("compile", () => {
   });
 
   describe("headerless summaries (#216)", () => {
-    // A URL is kept in the brief but rejected by the goal extractor
-    // (NON_GOAL_RE), so the summary is genuinely headerless.
+    // Assistant-only transcripts have no user-message header.
     const longHeaderlessText = "https://example.com/" + "a".repeat(1200);
-    // >200 chars on one line, prose-like: the long-line fallback turns this
-    // into a clipped [Session Goal] anchor.
+    // A request larger than the entire quote budget needs an excerpt.
     const longPreamble =
       "Delegation stance: implement. Build everything yourself; read-only helpers are fine. ".repeat(
-        8,
+        32,
       );
 
     it("turns a single long prose first message into a clipped goal", () => {
@@ -63,7 +61,7 @@ describe("compile", () => {
         messages: [userMsg(longPreamble), assistantText("Looking at the retry code now.")],
       });
       const headerPart = r.split("\n\n---\n\n")[0];
-      expect(headerPart).toContain("[Session Goal]");
+      expect(headerPart).toContain("[Recent user messages]");
       expect(headerPart).toMatch(/- Delegation stance: implement\./);
       expect(headerPart).toContain("…");
       expect(headerPart).toContain("(#0)");
@@ -72,10 +70,13 @@ describe("compile", () => {
 
     it("keeps a headerless previous transcript on the next compile", () => {
       const first = compile({
-        messages: [userMsg(longHeaderlessText), assistantText("Looking at the retry code now.")],
+        messages: [
+          assistantText(longHeaderlessText),
+          assistantText("Looking at the retry code now."),
+        ],
       });
-      expect(first).not.toContain("[Session Goal]");
-      expect(first).toContain("[user]");
+      expect(first).not.toContain("[Recent user messages]");
+      expect(first).toContain("[assistant]");
 
       const second = compile({
         messages: [
@@ -94,7 +95,7 @@ describe("compile", () => {
       const previousSummary =
         "[Session Goal]\n- Fix the billing webhook retry bug\n\n---\n\n[user]\nFix the billing webhook retry bug";
       const merged = compile({
-        messages: [userMsg(longHeaderlessText), assistantText("Background reading done.")],
+        messages: [assistantText(longHeaderlessText), assistantText("Background reading done.")],
         previousSummary,
       });
       expect(merged).toContain("Fix the billing webhook retry bug");
@@ -104,7 +105,7 @@ describe("compile", () => {
 
     it("keeps headerless transcripts across repeated merges without duplicating them", () => {
       const first = compile({
-        messages: [userMsg(longHeaderlessText), assistantText("First reply.")],
+        messages: [assistantText(longHeaderlessText), assistantText("First reply.")],
       });
       const second = compile({
         messages: [userMsg("Second short message."), assistantText("Second reply.")],

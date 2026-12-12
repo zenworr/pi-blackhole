@@ -22,7 +22,7 @@ const XML_WRAPPER_RE =
 /** Return cleaned user text, or null if the block is noise. Cleans once. */
 const cleanOrNull = (text: string): string | null => {
   const trimmed = text.trim();
-  if (NOISE_STRINGS.some((s) => trimmed.includes(s))) return null;
+  if (NOISE_STRINGS.includes(trimmed)) return null;
   const cleaned = trimmed.replace(XML_WRAPPER_RE, "").trim();
   return cleaned.length > 0 ? cleaned : null;
 };

@@ -1,8 +1,7 @@
 import path from "node:path";
 
 import type { FileOps, NormalizedBlock } from "../types";
-import { extractPath } from "../core/tool-args";
-import type { FilesTouchedEntry } from "./file-touch";
+import { collectBlockTouches, type FilesTouchedEntry } from "./file-touch.js";
 
 interface FileActivity {
   read: Set<string>;
@@ -11,22 +10,6 @@ interface FileActivity {
   /** Display path → git word tag ("staged", "new", …); only when git status was provided. */
   gitTags?: Map<string, string>;
 }
-
-const FILE_READ_TOOLS = new Set(["Read", "read_file", "View", "read", "view"]);
-
-const FILE_WRITE_TOOLS = new Set([
-  "Edit",
-  "Write",
-  "edit",
-  "write",
-  "edit_file",
-  "write_file",
-  "MultiEdit",
-]);
-
-// Pi never exposes a "createdFiles" field — Write operations are tracked as modified.
-// FILE_CREATE_TOOLS kept as empty set for forward-compat if Pi adds a creation signal.
-const FILE_CREATE_TOOLS = new Set<string>();
 
 /**
  * Display form of a canonical absolute path: relative to the session cwd
@@ -155,38 +138,25 @@ export const extractFiles = (
   gitTags?: Map<string, string>,
   cwd?: string,
 ): FileActivity => {
-  // Canonicalize seeds through cwd so relative Pi fileOps entries and legacy
-  // relative tool-arg paths resolve to the same absolute form the file-touch
-  // collector produces — otherwise "src/a.ts" and "/repo/src/a.ts" coexist as
-  // phantom duplicates and break longestCommonDirPrefix display trimming.
-  const canon = (p: string): string => toLookupPath(p, cwd);
   const act: FileActivity = { read: new Set(), modified: new Set(), created: new Set() };
-
-  // Seed the touch collector first: its output is recency-ordered (most
-  // recent first), so the per-category cap keeps the latest touches rather
-  // than Pi's unordered fileOps lists. fileOps entries append after — they
-  // add files the collector did not model, never reorder it.
-  seedFromTouched(act, touched);
-  for (const p of fileOps?.readFiles ?? []) act.read.add(canon(p));
-  for (const p of fileOps?.modifiedFiles ?? []) act.modified.add(canon(p));
-  for (const p of fileOps?.createdFiles ?? []) act.created.add(canon(p));
-
-  // Legacy name/path-args scan — fallback for tools the touch collector does
-  // not model (e.g. custom extensions writing via path-like args).
-  for (const b of blocks) {
-    if (b.kind !== "tool_call") continue;
-    const p = extractPath(b.args);
-    if (!p) continue;
-    const c = canon(p);
-
-    if (FILE_READ_TOOLS.has(b.name)) act.read.add(c);
-    if (FILE_WRITE_TOOLS.has(b.name)) act.modified.add(c);
-    if (FILE_CREATE_TOOLS.has(b.name)) act.created.add(c);
+  // Pi's seed lists are derived from arguments, not results, and can even
+  // cover a different cut. Use them only for legacy seed-only input. Never
+  // re-scan arguments after the collector has handled moves/deletes/no-ops.
+  if (
+    touched.length ||
+    blocks.some((b) => b.kind === "tool_call" || b.kind === "tool_result" || b.kind === "bash")
+  ) {
+    seedFromTouched(act, touched.length ? touched : collectBlockTouches(blocks, cwd));
+  } else {
+    for (const p of fileOps?.readFiles ?? []) act.read.add(toLookupPath(p, cwd));
+    for (const p of fileOps?.modifiedFiles ?? []) act.modified.add(toLookupPath(p, cwd));
+    for (const p of fileOps?.createdFiles ?? []) act.created.add(toLookupPath(p, cwd));
   }
 
-  // Git grounding: a written/edited file git reports as untracked was created
-  // in this session — surface it under Created instead of Modified.
-  if (gitTags) {
+  // Untracked state alone cannot prove that a successfully edited file was
+  // created by this session. Keep the legacy seed-only convention, but show
+  // current Git state as a tag on result-backed modifications.
+  if (gitTags && !touched.length && !blocks.length) {
     for (const p of act.modified) {
       if (gitTags.get(toLookupPath(p, cwd)) === "new") {
         act.modified.delete(p);

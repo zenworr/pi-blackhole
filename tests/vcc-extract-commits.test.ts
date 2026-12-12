@@ -24,6 +24,110 @@ const userRan = (cmd: string, output = ""): NormalizedBlock => ({
   text: `Ran \`${cmd}\`\n\`\`\`\n${output}\n\`\`\``,
 });
 
+describe("git evidence", () => {
+  it("retains confirmation preceding a complex shell expansion", () => {
+    const c = extractCommits([
+      toolCall("git commit -m ship; sha=$(git log -1 --format='%H')"),
+      toolResult("[main 9e94371] ship"),
+    ]);
+    expect(c[0]?.hash).toBe("9e94371");
+  });
+  it.each([
+    "",
+    "running build 12345678901",
+    "b24d389",
+    "1234567..aaaabbb  main -> main",
+    "[deadc0de] not git",
+    "debug: [main 1234567] example",
+    "[CI run 12345678901] status",
+  ])("ignores intentions and unrelated output: %j", (text) => {
+    expect(
+      extractCommits([toolCall("git commit -qm intended; git push; ci status"), toolResult(text)]),
+    ).toEqual([]);
+  });
+  it("uses observed subjects even when hooks changed them", () => {
+    expect(
+      formatCommits(
+        extractCommits([
+          toolCall("git commit -m draft"),
+          toolResult("[main abcdef1] amended subject"),
+        ]),
+      ),
+    ).toEqual(["abcdef1: amended subject"]);
+  });
+  it.each([
+    "git log --grep commit",
+    "git --help commit",
+    "git show commit",
+    "git diff -- commit",
+    "git commit --dry-run",
+    "echo test # ;git commit",
+    "cat <<EOF\ngit commit\nEOF",
+    "printf 'hello;git commit'",
+  ])("rejects non-commit command: %s", (cmd) => {
+    expect(extractCommits([toolCall(cmd), toolResult("[main abcdef1] historical")])).toEqual([]);
+  });
+  it.each([
+    "set -eu;git add -A&&git commit -m ship;git push",
+    "(cd repo && git -C . commit -n -m ship)",
+    "if git diff --cached --quiet; then :; else git commit;fi",
+    "{ git commit -F-; }",
+    "cd repo;git -c user.name='X Y' commit -m 'a;b'",
+    "env LANG=C /bin/git commit -m 'ok'|tee log",
+  ])("finds compound invocation: %s", (cmd) => {
+    expect(
+      formatCommits(extractCommits([toolCall(cmd), toolResult("[main abcdef1] done")])),
+    ).toEqual(["abcdef1: done"]);
+  });
+  it("keeps Git confirmation with an empty -C argument", () => {
+    expect(
+      formatCommits(
+        extractCommits([toolCall('git -C "" commit'), toolResult("[main abcdef1] done")]),
+      ),
+    ).toEqual(["abcdef1: done"]);
+  });
+  it("keeps multiple actual commits before a subsequent failure", () => {
+    const output =
+      "[main abcdef1] first\n[topic/x (root-commit) 61a2b3c] second\nnothing to commit";
+    expect(
+      formatCommits(
+        extractCommits([
+          toolCall("git commit; git -C pkg commit; git commit"),
+          toolResult(output, true),
+        ]),
+      ),
+    ).toEqual(["abcdef1: first", "61a2b3c: second"]);
+  });
+  it("retains a direct shell confirmation even if push failed", () => {
+    expect(
+      formatCommits(
+        extractCommits([
+          bashBlock("git commit && git push", "[main abcdef1] done\nerror: rejected", 1),
+        ]),
+      ),
+    ).toEqual(["abcdef1: done"]);
+  });
+  it("does not use a sibling bash result even when the other call reads a Git log", () => {
+    const blocks: NormalizedBlock[] = [
+      { ...toolCall("git commit"), toolCallId: "x", sourceIndex: 10 },
+      { ...toolCall("git log"), toolCallId: "y" },
+      { ...toolResult("[main deadbee] old"), toolCallId: "y" },
+      { ...toolResult("[main abcdef1] new"), toolCallId: "x" },
+    ];
+    expect(formatCommits(extractCommits(blocks))).toEqual(["abcdef1: new (#10)"]);
+  });
+  it("ignores a user's quoted shell transcript inside prose", () => {
+    expect(
+      extractCommits([
+        {
+          kind: "user",
+          text: "What does this mean?\nRan `git commit`\n```\n[main abcdef1] historical\n```",
+        },
+      ]),
+    ).toEqual([]);
+  });
+});
+
 describe("formatCommits — recall refs", () => {
   const callAt = (cmd: string, sourceIndex: number): NormalizedBlock => ({
     kind: "tool_call",
@@ -257,7 +361,7 @@ describe("extractCommits — -F - heredoc messages", () => {
       `body line that must not appear`,
       `MSG`,
     ].join("\n");
-    const out = extractCommits([toolCall(cmd), toolResult("")]);
+    const out = extractCommits([toolCall(cmd), toolResult("[main abcdef1] fix: subject")]);
     expect(out[0]?.message).toBe("fix: subject");
   });
 });
@@ -321,11 +425,11 @@ describe("extractCommits — other block kinds", () => {
     expect(out).toEqual([]);
   });
 
-  it("handles user-wrapped Ran `…` messages with flag order", () => {
+  it("does not infer commits from user text that imitates a host command", () => {
     const out = extractCommits([
       userRan(`git -C dir commit -m "fix user wrap"`, "[main 99e6a9f] fix user wrap"),
     ]);
-    expect(out[0]?.message).toBe("fix user wrap");
+    expect(out).toEqual([]);
   });
 
   it("does not extract user text that merely mentions git commit", () => {
@@ -344,14 +448,12 @@ describe("extractCommits — flag scoping and success-line forms (#105 follow-up
     isError,
   });
 
-  it("extracts the space-separated --message long form", () => {
-    // Quiet output: nothing recoverable from git's stdout, so the flag
-    // itself must parse (old code only knew --message=).
+  it("does not claim the requested --message was committed when quiet", () => {
     const out = extractCommits([
       toolCall(`git commit -q --message "fix: long form"`),
       toolResult(""),
     ]);
-    expect(out[0]?.message).toBe("fix: long form");
+    expect(out).toEqual([]);
   });
 
   it("ignores -m belonging to a later command in the same call", () => {
@@ -364,7 +466,10 @@ describe("extractCommits — flag scoping and success-line forms (#105 follow-up
       `MSG`,
       `docker run -m 2g img`,
     ].join("\n");
-    const out = extractCommits([toolCall(cmd), toolResult("")]);
+    const out = extractCommits([
+      toolCall(cmd),
+      toolResult("[main abcdef1] fix: real subject from heredoc"),
+    ]);
     expect(out[0]?.message).toBe("fix: real subject from heredoc");
   });
 
@@ -408,7 +513,7 @@ describe("extractCommits — flag scoping and success-line forms (#105 follow-up
       `Note: run the container with -m 4g of memory.`,
       `MSG`,
     ].join("\n");
-    const out = extractCommits([toolCall(cmd), toolResult("")]);
+    const out = extractCommits([toolCall(cmd), toolResult("[main abcdef1] fix: real subject")]);
     expect(out[0]?.message).toBe("fix: real subject");
   });
 

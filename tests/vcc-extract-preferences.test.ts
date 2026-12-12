@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { extractPreferences } from "../src/extract/preferences.js";
+import { extractPreferences, dedupPreferencesAgainstGoals } from "../src/extract/preferences.js";
 import type { NormalizedBlock } from "../src/types.js";
 
 describe("extractPreferences", () => {
@@ -19,9 +19,11 @@ describe("extractPreferences", () => {
     expect(extractPreferences(blocks)).toEqual([]);
   });
 
-  it("captures please use pattern", () => {
-    const blocks: NormalizedBlock[] = [{ kind: "user", text: "please use bun instead of node" }];
-    expect(extractPreferences(blocks).length).toBe(1);
+  it("quotes a standing request with its source", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "user", text: "Always run checks.", sourceIndex: 0 },
+    ];
+    expect(extractPreferences(blocks)).toEqual(["Always run checks. (#0)"]);
   });
 });
 
@@ -72,92 +74,91 @@ describe("extractPreferences — question gate precision", () => {
   });
 });
 
-describe("extractPreferences — correction anchors (English)", () => {
-  it("captures stop-doing corrections", () => {
-    expect(extractPreferences([{ kind: "user", text: "stop using var in new code" }]).length).toBe(
-      1,
-    );
+describe("extractPreferences — distinguish recent requests from standing preferences", () => {
+  it.each([
+    "please use bun instead of node",
+    "please revert that change",
+    "stop using this for now",
+    "that's wrong",
+    "I prefer option B for this task",
+    "Example: Always push changes.",
+    "The docs prefer alphabetical order",
+    "回退",
+    "先不要管上面的了",
+    "不用加注释了，代码自解释",
+    "下次记得更新 changelog",
+    "必须用 pnpm，不能用 npm",
+    "不要用 any 类型，用具体类型",
+    "Always run tests:\n- if requested",
+    "Example:\nAlways sign changes.",
+    "I prefer tea today.",
+    "Never mind.",
+    "Always a pleasure.",
+    "I prefer option A for the survey.",
+    "Always run checks for this ticket only.",
+    "I prefer the first one.",
+    "Thanks!\nExample:\nAlways sign changes.",
+    "Thanks!\nAlways run tests:\n- if requested",
+    "Thanks!\nAlways run tests.\nActually skip them.",
+    "Thanks, always use the mock for this run.",
+    "Always run checks in this repo for this ticket only.",
+    "Please don't use that branch.",
+    "Please don't use emojis in this reply.",
+    "Please don't use those scripts.",
+    "Please don't commit yet.",
+    "Please don't use credentials for the demo.",
+    "Don't ever.",
+    "Always run tests.\n> Never push changes.",
+  ])("does not promote ambiguous or temporary evidence: %s", (text) => {
+    expect(extractPreferences([{ kind: "user", text }])).toEqual([]);
   });
-
-  it("captures that-is-wrong corrections", () => {
+  it("deduplicates across optional refs and whitespace", () => {
     expect(
-      extractPreferences([
-        { kind: "user", text: "that's wrong, the config goes in unified-config.ts" },
-      ]).length,
-    ).toBe(1);
+      dedupPreferencesAgainstGoals(
+        ["I prefer JS (#1)", "Use tabs", "Always run tests (#3)"],
+        ["I  prefer js (#9)", "Use tabs (#4)"],
+      ),
+    ).toEqual(["Always run tests (#3)"]);
   });
-
-  it("captures revert/undo directives", () => {
-    expect(
-      extractPreferences([{ kind: "user", text: "please revert that change to the extractor" }])
-        .length,
-    ).toBe(1);
+  it.each([
+    "Please always include tests.",
+    "Going forward, report missing links.",
+    "I prefer command-line tools for development.",
+  ])("keeps explicit standing evidence: %s", (text) => {
+    expect(extractPreferences([{ kind: "user", text }])).toEqual([text]);
   });
-
-  it("does not capture bare instead-lines (no correction marker)", () => {
+  it.each([
+    "Always use pnpm for this project.",
+    "Never commit in this repo without running tests.",
+    "Always run checks on this repository.",
+    "Thanks!\nAlways run tests before pushing.",
+    "Thank you, please always include tests.",
+    "OK.\n\nNever push secrets.\nAlways run tests.",
+    "Please don't use emojis.",
+    "Please don’t use abbreviations.",
+    "Don't ever force-push.",
+    "Please do not ever overwrite originals.",
+  ])("retains the complete scoped or conversational directive: %s", (text) => {
+    expect(extractPreferences([{ kind: "user", text, sourceIndex: 14 }])).toEqual([
+      text.replace(/\s+/gu, " ") + " (#14)",
+    ]);
+  });
+  it("keeps the most recent source of repeated advice", () => {
     expect(
-      extractPreferences([{ kind: "user", text: "let's try the other approach instead" }]),
-    ).toEqual([]);
+      extractPreferences(
+        [1, 2].map((sourceIndex) => ({ kind: "user", text: "Never push secrets.", sourceIndex })),
+      ),
+    ).toEqual(["Never push secrets. (#2)"]);
   });
 });
 
-describe("extractPreferences — CJK corrections", () => {
-  it("captures 不要 directives", () => {
-    const blocks: NormalizedBlock[] = [{ kind: "user", text: "不要用 any 类型，用具体类型" }];
-    expect(extractPreferences(blocks).length).toBe(1);
-  });
-
-  it("captures 先不要 scoped deferrals", () => {
-    expect(extractPreferences([{ kind: "user", text: "先不要管上面的了" }]).length).toBe(1);
-  });
-
-  it("captures 回退 directives", () => {
-    expect(extractPreferences([{ kind: "user", text: "回退这个改动" }]).length).toBe(1);
-  });
-
-  it("captures 不用 directives", () => {
-    expect(extractPreferences([{ kind: "user", text: "不用加注释了，代码自解释" }]).length).toBe(1);
-  });
-
-  it("captures CJK directive ending with fullwidth stop", () => {
-    expect(
-      extractPreferences([{ kind: "user", text: "以后不要用 pnpm run dev，用 vitest。" }]).length,
-    ).toBe(1);
-  });
-
-  it("does not capture CJK chatter without a correction marker", () => {
-    for (const text of [
-      "都要修复正确哦",
-      "这个功能看起来不错",
-      "只清理残留文件",
-      "测试都通过了，辛苦",
-    ]) {
-      expect(extractPreferences([{ kind: "user", text }])).toEqual([]);
-    }
-  });
-
-  it("does not capture assistant CJK text", () => {
-    expect(extractPreferences([{ kind: "assistant", text: "不要担心，我会修复的" }])).toEqual([]);
-  });
-});
-
-describe("extractPreferences — CJK standing instructions (#105 follow-up)", () => {
-  it("captures a bare 2-char correction (回退)", () => {
-    // The old 5-char floor dropped this before the pattern ever ran, even
-    // though the issue quotes it as a missed user correction.
-    expect(extractPreferences([{ kind: "user", text: "回退" }]).length).toBe(1);
-  });
-
+describe("extractPreferences — CJK standing instructions", () => {
   it("captures 记住 directives", () => {
     expect(extractPreferences([{ kind: "user", text: "记住提交信息用中文" }]).length).toBe(1);
   });
 
-  it("captures 以后/下次/必须 future-scoped instructions", () => {
-    for (const text of [
-      "以后提交前先跑一遍测试",
-      "下次记得更新 changelog",
-      "必须用 pnpm，不能用 npm",
-    ]) {
+  it("captures future-scoped instructions", () => {
+    for (const text of ["以后提交前先跑一遍测试", "以后不要用 pnpm run dev，用 vitest。"]) {
       expect(extractPreferences([{ kind: "user", text }]).length).toBe(1);
     }
   });
