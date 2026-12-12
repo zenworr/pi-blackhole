@@ -675,6 +675,20 @@ describe("mid-run compaction trigger (turn_end)", () => {
     vi.useRealTimers();
   });
 
+  it.each(["error", "length"])(
+    "does not compact a %s attempt inline before Pi recovery",
+    async (stopReason) => {
+      const { turnHandler, inlineCompact } = captureHandler({
+        compactAfterTokens: 3,
+        midRunCompaction: "resume",
+      });
+      const event = turnEnd();
+      event.message.stopReason = stopReason;
+      await turnHandler(event, fakeCtx([dueBranch]));
+      expect(inlineCompact).not.toHaveBeenCalled();
+    },
+  );
+
   it("M1: does nothing below compactAfterTokens", () => {
     const { turnHandler, runtime } = captureHandler({ compactAfterTokens: 3 });
     const ctx = fakeCtx([belowBranch]);

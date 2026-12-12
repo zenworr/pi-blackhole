@@ -242,6 +242,10 @@ export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
 
   for (const b of blocks) {
     switch (b.kind) {
+      case "context": {
+        push("[context]", truncateTokens(b.text, TRUNCATE_USER));
+        break;
+      }
       case "user": {
         if (isNoiseUser(b.text)) break;
         const text = truncateTokens(collapseSkillText(b.text), TRUNCATE_USER);

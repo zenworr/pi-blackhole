@@ -43,6 +43,7 @@ import {
   workerStaticPromptTokens,
 } from "./prompt-budget.js";
 import { estimateEntryTokens, estimateStringTokens } from "./tokens.js";
+import { effectiveBranch, mayRecover } from "../core/effective-branch.js";
 import { serializeSourceAddressedBranchEntries } from "./serialize.js";
 import { OBSERVER_SYSTEM } from "./agents/observer/prompts.js";
 
@@ -405,7 +406,12 @@ function observerStartIndex(entries: Entry[], runtime: Runtime): number {
  *  In compaction: "manual" mode, the branch has no OM markers — observations
  *  live in the per‑session pending file.  `pending` provides the pool fullness
  *  and new‑data visibility that the reflector/dropper checks need. */
-export function anyStageDue(entries: Entry[], runtime: Runtime, pending?: PendingOMState): boolean {
+export function anyStageDue(
+  rawEntries: Entry[],
+  runtime: Runtime,
+  pending?: PendingOMState,
+): boolean {
+  const entries = effectiveBranch(rawEntries);
   const config = runtime.config;
   const cursors = runtime.cursors ?? {};
 
@@ -725,7 +731,9 @@ export function registerConsolidationTrigger(pi: ExtensionAPI, runtime: Runtime)
   // which registers before both triggers — keep it there, not here, so the
   // reset never depends on trigger registration order.
   pi.on("agent_start", launch);
-  pi.on("turn_end", launch);
+  pi.on("turn_end", (event, ctx) => {
+    if (!mayRecover(event.message)) launch(event, ctx);
+  });
 }
 
 /** Validate cursors against the current branch.  If a cursor's entry ID no longer
@@ -1118,7 +1126,7 @@ async function runObserverStageBody(
   let entries: Entry[];
   let sessionId: string;
   try {
-    entries = ctx.sessionManager.getBranch() as Entry[];
+    entries = effectiveBranch(ctx.sessionManager.getBranch() as Entry[]);
     sessionId = ctx.sessionManager.getSessionId();
   } catch (error) {
     if (isStaleExtensionContextError(error)) {
@@ -1127,6 +1135,10 @@ async function runObserverStageBody(
     }
     throw error;
   }
+  // A background observer can outlive a recovery or another extension's
+  // context edit. Snapshot the tip even for hosts returning a mutable array.
+  const snapshotLength = entries.length;
+  const snapshotTip = entries[snapshotLength - 1]?.id;
   // Seen ids for the unanchored-keep dedup filter below, seeded lazily on the
   // first keep (see the branch for why one seed per invocation suffices).
   let unanchoredSeenIds: Set<string> | undefined;
@@ -1592,6 +1604,21 @@ async function runObserverStageBody(
       // Pending-file writes do not touch the host. Validate its context first
       // so an SDK host disposing early cannot accept a late shutdown batch.
       if (options && ctx.sessionManager.getSessionId() !== sessionId) return "abort";
+      const current = ctx.sessionManager.getBranch() as Entry[];
+      if (current[snapshotLength - 1]?.id !== snapshotTip) return "abort";
+      const sources = new Set(sourceEntryIds);
+      if (
+        current
+          .slice(snapshotLength)
+          .some(
+            (entry) =>
+              entry.type === "context_edit" &&
+              "targetId" in entry &&
+              typeof entry.targetId === "string" &&
+              sources.has(entry.targetId),
+          )
+      )
+        return "abort";
 
       // The run closed the chunk and then a later turn failed (a host that
       // ignores `terminate`). Shared with the reflector stage: same framing,
@@ -2110,7 +2137,7 @@ async function runReflectorStageBody(
   let entries: Entry[];
   let sessionId: string;
   try {
-    entries = ctx.sessionManager.getBranch() as Entry[];
+    entries = effectiveBranch(ctx.sessionManager.getBranch() as Entry[]);
     sessionId = ctx.sessionManager.getSessionId();
   } catch (error) {
     if (isStaleExtensionContextError(error)) {
@@ -2836,7 +2863,7 @@ async function runDropperStageBody(
   let entries: Entry[];
   let sessionId: string;
   try {
-    entries = ctx.sessionManager.getBranch() as Entry[];
+    entries = effectiveBranch(ctx.sessionManager.getBranch() as Entry[]);
     sessionId = ctx.sessionManager.getSessionId();
   } catch (error) {
     if (isStaleExtensionContextError(error)) {

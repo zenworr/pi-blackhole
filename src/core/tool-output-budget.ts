@@ -1,3 +1,4 @@
+import { buildGlobalIndexById } from "./global-indices.js";
 import { textOf } from "./content.js";
 import { estimateStringTokens } from "../om/tokens.js";
 
@@ -97,24 +98,22 @@ export function buildRetainedToolOutputProjection(
   retainedEntries: any[],
   allEntries: any[],
   maxTokens: number,
+  globalIndexById = buildGlobalIndexById(allEntries),
 ): RetainedToolOutputProjection {
   const messageEntries = retainedEntries.filter(
     (entry) => entry?.type === "message" && entry.message,
   );
-  const globalIndexById = new Map<string, number>();
+  // IDs present in raw history but absent from the shared map are ambiguous.
+  // Never guess a local position for a fork or hide an unaddressable duplicate.
   const ambiguousIds = new Set<string>();
-  let transcriptIndex = 0;
   for (const entry of allEntries) {
-    if (entry?.type !== "message" || !entry.message) continue;
-    if (typeof entry.id === "string") {
-      if (globalIndexById.has(entry.id) || ambiguousIds.has(entry.id)) {
-        globalIndexById.delete(entry.id);
-        ambiguousIds.add(entry.id);
-      } else {
-        globalIndexById.set(entry.id, transcriptIndex);
-      }
-    }
-    transcriptIndex++;
+    if (
+      entry?.type === "message" &&
+      entry.message &&
+      typeof entry.id === "string" &&
+      !globalIndexById.has(entry.id)
+    )
+      ambiguousIds.add(entry.id);
   }
   const recallIndexes = new Map<number, number>();
   const protectedOutputIndexes = new Set<number>();

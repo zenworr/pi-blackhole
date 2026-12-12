@@ -420,13 +420,13 @@ export function expandEntryFileDetailed(
   offset?: number,
   limit?: number,
 ): DrillDownResult {
-  const { rawMessages } = loadAllMessages(sessionFile, true);
-
-  if (entryIndex < 0 || entryIndex >= rawMessages.length) {
+  const { rawMessages, rendered } = loadAllMessages(sessionFile, true);
+  const position = rendered.findIndex((entry) => entry.index === entryIndex);
+  if (position === -1) {
     return { text: `Entry #${entryIndex} not found in session history.` };
   }
 
-  const msg = rawMessages[entryIndex];
+  const msg = rawMessages[position];
   const content = msg.content as unknown[];
   const calls = findContentBearingCalls(content);
   const matched = calls.filter((tc) => tc.path.includes(pathPattern));

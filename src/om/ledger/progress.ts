@@ -39,6 +39,22 @@ import {
 const SOURCE_ENTRY_TYPES = new Set(["message", "branch_summary"]);
 
 export function isSourceEntry(entry: Entry): boolean {
+  const message = entry.message;
+  if (entry.type === "message" && message && typeof message === "object" && "role" in message) {
+    // System checkpoints and injected summaries are not conversation evidence.
+    if (
+      message.role === "system" ||
+      message.role === "compactionSummary" ||
+      message.role === "custom"
+    )
+      return false;
+    if (
+      message.role === "bashExecution" &&
+      "excludeFromContext" in message &&
+      message.excludeFromContext
+    )
+      return false;
+  }
   return SOURCE_ENTRY_TYPES.has(entry.type);
 }
 

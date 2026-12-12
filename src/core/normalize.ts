@@ -18,10 +18,17 @@ interface LocalBashMessage {
   exitCode: number | undefined;
 }
 
+// Locally tag messages Pi converts to role:user that were not authored by
+// the user. Never mine injected context for goals, decisions or preferences.
+export const CONTEXT_LABEL = Symbol("context label");
+
 const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlock[] => {
   if (msg.role === "user") {
     const blocks: NormalizedBlock[] = [];
     const text = sanitize(textOf(msg.content));
+    if (CONTEXT_LABEL in msg && typeof msg[CONTEXT_LABEL] === "string") {
+      return [{ kind: "context", text: `[${msg[CONTEXT_LABEL]}] ${text}` }];
+    }
     if (text) blocks.push({ kind: "user", text, sourceIndex: msgIndex });
     if (msg.content && typeof msg.content !== "string") {
       for (const part of msg.content) {

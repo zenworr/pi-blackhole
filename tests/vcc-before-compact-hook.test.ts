@@ -8,7 +8,14 @@ import { convertToLlm, estimateTokens } from "@earendil-works/pi-coding-agent";
  *   - Removed PI_VCC_CONFIG_PATH env var (blackhole uses unified config)
  */
 import { describe, test, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from "vitest";
-import { existsSync, unlinkSync, readFileSync, mkdtempSync, rmSync } from "fs";
+import { existsSync, unlinkSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { userMsg, assistantText, assistantWithToolCall, toolResult } from "./vcc-fixtures.js";
+import {
+  observation,
+  observationsRecordedEntry,
+  reflection,
+  reflectionsRecordedEntry,
+} from "./fixtures/session.js";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -34,6 +41,7 @@ function createMockPi(
   initialConfig?: Record<string, unknown>,
   ctxModel?: unknown,
   systemPrompt = "",
+  sessionManager?: { getHeader(): { parentSession: string }; getEntries(): unknown[] },
 ) {
   let handler: ((event: any, ctx: any) => any) | undefined;
   const notifyCalls: Array<{ msg: string; level: string }> = [];
@@ -47,6 +55,7 @@ function createMockPi(
   };
   const ctx = {
     cwd: tmpDir,
+    sessionManager,
     hasUI: true,
     model: ctxModel,
     getSystemPrompt: () => systemPrompt,
@@ -93,6 +102,169 @@ const msg = (id: string, role: "user" | "assistant" | "toolResult", content = "x
   id,
   type: "message",
   message: { role, content },
+});
+
+describe("effective compaction input", () => {
+  const forkResult = () => {
+    const parentSession = join(tmpDir, "parent.jsonl");
+    const entries = [
+      userMsg("Keep these changes"),
+      assistantText("Noted"),
+      userMsg("Please check files"),
+      assistantWithToolCall("read", { path: "test.txt" }),
+      toolResult("read", "Long original output"),
+      assistantText("Done"),
+    ].map((message, i) => ({ type: "message", id: String(i), message }));
+    writeFileSync(
+      parentSession,
+      [{ type: "session", id: "parent" }, msg("detour", "user", "detour"), ...entries]
+        .map((e) => JSON.stringify(e))
+        .join("\n") + "\n",
+    );
+    const { pi, invoke, omRuntime } = createMockPi(
+      { retainedToolOutputMaxTokens: 1 },
+      undefined,
+      "",
+      { getHeader: () => ({ parentSession }), getEntries: () => entries },
+    );
+    registerBeforeCompactHook(pi, omRuntime);
+    const event = makeEvent(entries);
+    return invoke({ ...event, preparation: { ...event.preparation, firstKeptEntryId: "2" } })
+      .compaction;
+  };
+  test("fork summary uses the original transcript index", () =>
+    expect(forkResult().summary).toContain("Keep these changes (#1)"));
+  test("fork tool omission uses the same transcript index map", () =>
+    expect(forkResult().details.retainedToolOutputProjection.omissions).toEqual([
+      { entryId: "4", marker: expect.stringContaining("recall #5.") },
+    ]));
+  test.each(["STALE_OBSERVATION", "STALE_REFLECTION"])(
+    "does not reintroduce a superseded %s through the ledger",
+    (token) => {
+      const { pi, invoke, omRuntime } = createMockPi({ fullFoldAlways: true });
+      registerBeforeCompactHook(pi, omRuntime);
+      const event = makeEvent([
+        msg("u", "user", "Please enforce OLD_RULE"),
+        observationsRecordedEntry("obs", {
+          coversUpToId: "u",
+          observations: [
+            observation("aaaaaaaaaaaa", { sourceEntryIds: ["u"], content: "STALE_OBSERVATION" }),
+          ],
+        }),
+        reflectionsRecordedEntry("ref", {
+          coversUpToId: "u",
+          reflections: [
+            reflection("bbbbbbbbbbbb", ["aaaaaaaaaaaa"], { content: "STALE_REFLECTION" }),
+          ],
+        }),
+        {
+          type: "context_edit",
+          id: "rep",
+          targetId: "u",
+          replacement: { content: "Follow NEW_RULE" },
+        },
+        msg("tail", "user", "next"),
+      ]);
+      const result = invoke({
+        ...event,
+        preparation: { ...event.preparation, firstKeptEntryId: "tail" },
+      });
+      expect(result.compaction.summary).not.toContain(token);
+    },
+  );
+  test("append coverage includes the notification rather than falling back to replacement", () => {
+    const { pi, invoke, omRuntime } = createMockPi({ compactionSummaryMode: "append" });
+    registerBeforeCompactHook(pi, omRuntime);
+    const event = makeEvent([
+      msg("u", "user", "Please run checks"),
+      { id: "notice", type: "custom_message", content: "Warning" },
+      msg("tail", "user", "next"),
+    ]);
+    const result = invoke({
+      ...event,
+      preparation: { ...event.preparation, firstKeptEntryId: "tail" },
+    });
+    expect(result.compaction.details).toMatchObject({ version: 2, sourceMessageCount: 2 });
+  });
+  test("pi-default uses the prepared split-turn prefix and exact raw anchor, not metadata as content", () => {
+    const { pi, invoke, omRuntime } = createMockPi();
+    registerBeforeCompactHook(pi, omRuntime);
+    const event = makeEvent([
+      msg("u", "user", "Original request"),
+      { type: "custom", id: "metadata", data: "never visible" },
+      { type: "custom_message", id: "keep", content: "retained" },
+      msg("a", "assistant", "later"),
+    ]);
+    const result = invoke({
+      ...event,
+      preparation: {
+        ...event.preparation,
+        firstKeptEntryId: "metadata",
+        messagesToSummarize: [],
+        turnPrefixMessages: [userMsg("Prepared request")],
+        isSplitTurn: true,
+      },
+    });
+    expect(result.compaction).toMatchObject({
+      firstKeptEntryId: "metadata",
+      summary: expect.stringMatching(
+        /^(?!.*(?:Original request|never visible|retained)).*Prepared request/s,
+      ),
+    });
+  });
+  test("Pi's recovery cut keeps the invisible metadata preceding an omitted suffix", () => {
+    const { pi, invoke, omRuntime } = createMockPi();
+    registerBeforeCompactHook(pi, omRuntime);
+    const event = makeEvent([
+      msg("u", "user", "Please run checks"),
+      { id: "metadata", type: "custom" },
+      msg("bad", "assistant", "Failed attempt"),
+      { type: "context_edit", id: "del", targetId: "bad", replacement: null },
+    ]);
+    const result = invoke({
+      ...event,
+      preparation: { ...event.preparation, firstKeptEntryId: "metadata" },
+    });
+    expect(result.compaction?.firstKeptEntryId).toBe("metadata");
+  });
+  const run = () => {
+    const { pi, invoke, omRuntime } = createMockPi();
+    registerBeforeCompactHook(pi, omRuntime);
+    const event = makeEvent([
+      msg("u", "user", "Please enforce OLD_RULE."),
+      msg("failed", "assistant", "FAILED_ATTEMPT"),
+      { id: "remove", type: "context_edit", targetId: "failed", replacement: null },
+      {
+        id: "replace",
+        type: "context_edit",
+        targetId: "u",
+        replacement: { content: "Please enforce NEW_RULE." },
+      },
+      {
+        id: "notice",
+        type: "custom_message",
+        customType: "review",
+        content: "BLOCK_RELEASE",
+        display: false,
+        details: { private: "PRIVATE_METADATA" },
+      },
+      { id: "branch", type: "branch_summary", summary: "BRANCH_FACT", fromId: "orig" },
+      { id: "tail", type: "custom_message", customType: "result", content: "TAIL_ONLY" },
+      msg("last", "assistant", "After review."),
+    ]);
+    return invoke({ ...event, preparation: { ...event.preparation, firstKeptEntryId: "tail" } })
+      .compaction;
+  };
+  test("keeps the original custom boundary", () => expect(run().firstKeptEntryId).toBe("tail"));
+  test.each(["NEW_RULE", "BLOCK_RELEASE", "BRANCH_FACT"])("includes effective %s", (token) =>
+    expect(run().summary).toContain(token),
+  );
+  test.each(["OLD_RULE", "FAILED_ATTEMPT", "PRIVATE_METADATA", "TAIL_ONLY"])(
+    "excludes %s",
+    (token) => expect(run().summary).not.toContain(token),
+  );
+  test("does not present a custom notification as a user goal", () =>
+    expect(run().summary).toContain("[Custom: review] BLOCK_RELEASE"));
 });
 
 describe("registerBeforeCompactHook: cancel paths", () => {

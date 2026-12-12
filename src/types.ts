@@ -11,6 +11,7 @@ export interface FileOps {
 }
 
 export type NormalizedBlock =
+  | { kind: "context"; text: string; sourceIndex?: number }
   | { kind: "user"; text: string; sourceIndex?: number }
   | { kind: "assistant"; text: string; sourceIndex?: number }
   | {

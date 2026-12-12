@@ -1,9 +1,11 @@
+import { isContextOverflow } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { AUTO_RETRY_ERROR_RE } from "./retryable-error.js";
 import { rawTokensSinceLastCompaction, type Entry } from "./ledger/index.js";
 import { autoCompactThreshold } from "./model-budget.js";
 import type { Runtime } from "./runtime.js";
 import { debugLog } from "./debug-log.js";
-import { AUTO_RETRY_ERROR_RE } from "./retryable-error.js";
+import { effectiveBranch, mayRecover } from "../core/effective-branch.js";
 import {
   compactInlineAtTurnBoundary,
   InlineCompactionUnavailableError,
@@ -182,7 +184,8 @@ export function registerCompactionTrigger(
   // exits, so during long tool loops the threshold would otherwise never be
   // evaluated (the configured compactAfterTokens could be exceeded many times
   // over before compaction had a chance to run).
-  pi.on("turn_end", async (_event: any, ctx: any) => {
+  pi.on("turn_end", async (event, ctx) => {
+    if (mayRecover(event.message)) return;
     try {
       await handleTurnEnd(ctx, runtime, inlineCompact);
     } catch (error) {
@@ -238,7 +241,7 @@ async function handleTurnEnd(
   // /model switch is picked up on the next check.
   const threshold = autoCompactThreshold(runtime.config, ctx.model);
   const entries = ctx.sessionManager.getBranch() as Entry[];
-  const tokens = rawTokensSinceLastCompaction(entries);
+  const tokens = rawTokensSinceLastCompaction(effectiveBranch(entries, { projectLedger: false }));
   if (tokens < threshold) {
     // Pressure relieved (a compaction ran) — clear any failure backoff.
     resetMidRunRetry(runtime);
@@ -442,14 +445,21 @@ function handleAgentEnd(event: any, ctx: any, runtime: Runtime): void {
   const lastAssistant = [...event.messages]
     .reverse()
     .find((m): m is Extract<typeof m, { role: "assistant" }> => m.role === "assistant");
-  if (
-    lastAssistant &&
-    lastAssistant.stopReason === "error" &&
-    lastAssistant.errorMessage &&
-    AUTO_RETRY_ERROR_RE.test(lastAssistant.errorMessage)
-  ) {
+  if (lastAssistant?.stopReason === "error") {
+    // Permanent errors still need the normal end-of-run threshold check.
+    if (
+      AUTO_RETRY_ERROR_RE.test(lastAssistant.errorMessage ?? "") ||
+      isContextOverflow(lastAssistant)
+    )
+      return;
+  } else if (
+    // Pi 1.10 retries short length stops, not full responses or user aborts.
+    // isRecoverableLength is not exported by every supported Pi version.
+    lastAssistant?.stopReason === "length" &&
+    ctx.model?.maxTokens > 0 &&
+    lastAssistant.usage?.output < ctx.model.maxTokens
+  )
     return;
-  }
 
   const entries = ctx.sessionManager.getBranch() as Entry[];
   dbg("compaction_trigger.branch_check", {
@@ -458,7 +468,7 @@ function handleAgentEnd(event: any, ctx: any, runtime: Runtime): void {
     lastEntryType: entries.length > 0 ? entries[entries.length - 1].type : "none",
   });
 
-  const tokens = rawTokensSinceLastCompaction(entries);
+  const tokens = rawTokensSinceLastCompaction(effectiveBranch(entries, { projectLedger: false }));
   dbg("compaction_trigger.tokens", {
     tokens,
     threshold,
@@ -599,7 +609,9 @@ function handleAgentEnd(event: any, ctx: any, runtime: Runtime): void {
       }
 
       const currentEntries = ctx.sessionManager.getBranch() as Entry[];
-      const currentTokens = rawTokensSinceLastCompaction(currentEntries);
+      const currentTokens = rawTokensSinceLastCompaction(
+        effectiveBranch(currentEntries, { projectLedger: false }),
+      );
       dbg("compaction_trigger.microtask.recheck_tokens", {
         currentTokens,
         threshold,

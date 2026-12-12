@@ -43,21 +43,10 @@ import { isToolSafeCut } from "../core/tool-safe-cut.js";
 import { observedPrefixIndex } from "../core/observation-boundary.js";
 import { selectPressureTail } from "../core/context-pressure.js";
 import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
-
-/**
- * Entries that belong to the provider-visible conversation tail. Distinct from
- * the observer's `isSourceEntry` (om/ledger/progress.ts), which excludes
- * `custom_message` from observer input: extension injections are aimed at the
- * main session model, so the unobserved-tail anchor must keep marking them —
- * otherwise a still-pending injection between the OM boundary and the cut
- * would be evicted from context at the next compaction (see
- * tests/unobserved-live-window.test.ts).
- */
-function isProviderConversationEntry(entry: { type: string }): boolean {
-  return (
-    entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary"
-  );
-}
+import { findLastCompactionIndex } from "../om/ledger/progress.js";
+import { effectiveBranch } from "../core/effective-branch.js";
+import { CONTEXT_LABEL } from "../core/normalize.js";
+import type { Entry } from "../om/ledger/types.js";
 
 /** Count the actual host wrapper, not only the summary's text. */
 const summaryContextTokens = (summary: string): number =>
@@ -148,9 +137,45 @@ const previewContent = (content: unknown): string => {
   return "";
 };
 
-interface EntryWithMessage {
-  entry: { id: string; type: string };
-  message: { role: string; content: unknown };
+// Keep extension messages and branch summaries distinct from actual user
+// turns. Pi converts them to user-role input, but they are not user goals.
+function conversationMessage(entry: Entry) {
+  if (entry.type === "custom_message") {
+    return {
+      role: "custom",
+      customType: entry.customType,
+      content: entry.content,
+      timestamp: Date.parse(entry.timestamp ?? ""),
+    };
+  }
+  if (entry.type === "branch_summary" && entry.summary) {
+    return {
+      role: "branchSummary",
+      summary: entry.summary,
+      fromId: entry.fromId,
+      timestamp: Date.parse(entry.timestamp ?? ""),
+    };
+  }
+  const message = entry.message;
+  if (entry.type !== "message" || !message || typeof message !== "object") return;
+  if (!("role" in message)) return { ...message, role: undefined };
+  if (
+    message.role === "system" ||
+    message.role === "compactionSummary" ||
+    (message.role === "bashExecution" &&
+      "excludeFromContext" in message &&
+      message.excludeFromContext)
+  )
+    return;
+  return message;
+}
+
+function summaryMessages(message: Parameters<typeof convertToLlm>[0][number]) {
+  const converted = convertToLlm([message]);
+  if (message.role !== "custom" && message.role !== "branchSummary") return converted;
+  const label =
+    message.role === "custom" ? `Custom: ${message.customType ?? "extension"}` : "Branch summary";
+  return converted.map((m) => ({ ...m, [CONTEXT_LABEL]: label }));
 }
 
 export type OwnCutCancelReason = "no_live_messages" | "too_few_live_messages";
@@ -178,208 +203,108 @@ export function buildOwnCut(
     allowIntraTurnCut?: boolean;
   },
 ): OwnCutResult {
-  // Find the last compaction entry and its firstKeptEntryId
-  let lastCompactionIdx = -1;
-  let lastKeptId: string | undefined;
-  for (let i = branchEntries.length - 1; i >= 0; i--) {
-    if (branchEntries[i].type === "compaction") {
-      lastCompactionIdx = i;
-      lastKeptId = branchEntries[i].firstKeptEntryId;
-      break;
-    }
-  }
+  return cutEffectiveBranch(
+    effectiveBranch(branchEntries),
+    piFirstKeptEntryId,
+    tailBehavior,
+    options,
+  );
+}
+
+function cutEffectiveBranch(
+  branchEntries: Entry[],
+  piFirstKeptEntryId?: string,
+  tailBehavior?: "pi-default" | "minimal" | "unobserved",
+  options?: { allowIntraTurnCut?: boolean; prepared?: Parameters<typeof convertToLlm>[0] },
+): OwnCutResult {
+  // Match Pi's retained window, including retain-none and orphaned cuts.
+  const lastCompactionIdx = findLastCompactionIndex(branchEntries);
+  const lastKeptId = branchEntries[lastCompactionIdx]?.firstKeptEntryId;
+  const keptIndex = lastKeptId ? branchEntries.findIndex((e) => e.id === lastKeptId) : -1;
+  const liveStart = keptIndex >= 0 ? keptIndex : lastCompactionIdx + 1;
+  const live = branchEntries.flatMap((entry, index) => {
+    if (index < liveStart) return [];
+    const message = conversationMessage(entry);
+    return message ? [{ id: entry.id, index, message }] : [];
+  });
+  if (!live.length) return { ok: false, reason: "no_live_messages" };
+  const select = (cut: number, firstKeptEntryId = live[cut]?.id ?? ""): OwnCutResult => ({
+    ok: true,
+    messages: live.slice(0, cut).map((e) => e.message),
+    selectedIds: live.slice(0, cut).map((e) => e.id),
+    firstKeptEntryId,
+    compactAll: firstKeptEntryId === "",
+  });
 
   if (tailBehavior === "unobserved") {
-    // Restrict selection to the currently retained window. Older messages are
-    // already represented by previousSummary even when OM coverage lags behind.
-    const keptIndex = lastKeptId ? branchEntries.findIndex((entry) => entry.id === lastKeptId) : -1;
-    const liveStart =
-      lastCompactionIdx < 0 ? 0 : keptIndex >= 0 ? keptIndex : lastCompactionIdx + 1;
-    const messages = branchEntries
-      .slice(liveStart)
-      .filter((entry) => entry.type === "message" && entry.message);
-    if (messages.length === 0) return { ok: false, reason: "no_live_messages" };
     const boundary = observedPrefixIndex(branchEntries);
-    let cut = messages.findIndex((entry) => branchEntries.indexOf(entry) > boundary);
-    const firstUnobservedCut = cut < 0 ? messages.length - 1 : cut;
-    if (cut < 0) cut = messages.length - 1;
-    // A whole user turn is the conservative validity boundary. In particular,
-    // an observed tool call must not be separated from its pending result.
-    while (
-      cut > 0 &&
-      (messages[cut].message.role !== "user" ||
-        !isToolSafeCut(branchEntries, branchEntries.indexOf(messages[cut])))
-    )
+    const first = live.findIndex((e) => e.index > boundary);
+    const firstUnobserved = first < 0 ? live.length - 1 : first;
+    // Prefer a whole user turn. Pending injections before that user are
+    // retained too; don't rewind past them to an already observed turn.
+    let cut = firstUnobserved;
+    while (cut > 0) {
+      const { message, index } = live[cut];
+      if (
+        (message.role === "user" ||
+          message.role === "custom" ||
+          message.role === "branchSummary") &&
+        isToolSafeCut(branchEntries, index)
+      )
+        break;
       cut--;
-    // No user-turn boundary inside the retained window (e.g. one long active
-    // turn). On overflow recovery, fall back to the first unobserved tool-safe
-    // cut so the observed prefix can be summarized instead of deferring every
-    // attempt (#215). Tool-safety alone is the hard constraint: never orphan a
-    // retained tool result, never split a call/result pair.
-    if (options?.allowIntraTurnCut && cut === 0 && firstUnobservedCut > 0) {
-      let alt = firstUnobservedCut;
-      while (alt > 0 && !isToolSafeCut(branchEntries, branchEntries.indexOf(messages[alt]))) alt--;
-      if (alt > 0 && messages[alt].message.role !== "toolResult") cut = alt;
     }
-    return {
-      ok: true,
-      messages: messages.slice(0, cut).map((entry) => entry.message),
-      selectedIds: messages.slice(0, cut).map((entry) => entry.id),
-      firstKeptEntryId:
-        branchEntries.find(
-          (entry, index) =>
-            index >= liveStart &&
-            index > boundary &&
-            index < branchEntries.indexOf(messages[cut]) &&
-            isProviderConversationEntry(entry),
-        )?.id ?? messages[cut].id,
-      compactAll: false,
-    };
+    // On overflow, an observed prefix of one long active turn may be the
+    // only available progress (#215). Never orphan a retained tool result.
+    if (options?.allowIntraTurnCut && cut === 0 && firstUnobserved > 0) {
+      let alt = firstUnobserved;
+      while (alt > 0 && !isToolSafeCut(branchEntries, live[alt].index)) alt--;
+      if (alt > 0 && live[alt].message.role !== "toolResult") cut = alt;
+    }
+    return select(cut);
   }
 
-  // Orphan recovery: triggers when lastKeptId is set to "" (sentinel from prior
-  // compact-all) OR set to an id that no longer exists in the branch. In both cases,
-  // start collecting from right after the last compaction entry.
-  const hasPriorCompaction = lastCompactionIdx >= 0;
-  const hasValidKeptId = !!lastKeptId && branchEntries.some((e: any) => e.id === lastKeptId);
-  const orphanRecovery = hasPriorCompaction && !hasValidKeptId;
-
-  // Collect live messages
-  const liveMessages: EntryWithMessage[] = [];
-  if (orphanRecovery) {
-    for (let i = lastCompactionIdx + 1; i < branchEntries.length; i++) {
-      const e = branchEntries[i];
-      if (e.type === "compaction") continue;
-      if (e.type === "message" && e.message) {
-        liveMessages.push({ entry: e, message: e.message });
-      }
-    }
-  } else {
-    let foundKept = !lastKeptId; // if no prior compaction, start collecting immediately
-    for (const e of branchEntries) {
-      if (!foundKept && e.id === lastKeptId) foundKept = true;
-      if (!foundKept) continue;
-      if (e.type === "compaction") continue;
-      if (e.type === "message" && e.message) {
-        liveMessages.push({ entry: e, message: e.message });
-      }
-    }
-  }
-
-  // Minimal normally cuts at the last user message. If Pi found a later safe
-  // split-turn boundary, use it too so one oversized current turn is not kept whole.
-  // With no user message after the first live one, minimal has no cut of its own
-  // (index 0), so any Pi cut past the window start is later and wins.
-  let minimalCutIdx = liveMessages.length - 1;
-  while (minimalCutIdx > 0 && liveMessages[minimalCutIdx]?.message.role !== "user") {
-    minimalCutIdx--;
-  }
-
-  // ── Pi's cut path: always use in pi-default; in minimal only when later ──
+  let minimal = live.length - 1;
+  while (minimal > 0 && live[minimal].message.role !== "user") minimal--;
   if (piFirstKeptEntryId) {
-    const cutInBranch = branchEntries.findIndex((e: any) => e.id === piFirstKeptEntryId);
-    if (cutInBranch >= 0) {
-      const liveCutIdx = liveMessages.findIndex((lm) => lm.entry.id === piFirstKeptEntryId);
-      if (liveCutIdx > 0 && (tailBehavior === "pi-default" || liveCutIdx > minimalCutIdx)) {
-        return {
-          ok: true,
-          messages: liveMessages.slice(0, liveCutIdx).map((e) => e.message),
-          selectedIds: liveMessages.slice(0, liveCutIdx).map((e) => e.entry.id),
-          firstKeptEntryId: piFirstKeptEntryId,
-          compactAll: false,
-        };
+    const index = branchEntries.findIndex((e) => e.id === piFirstKeptEntryId);
+    if (index >= liveStart) {
+      // Resolve invisible bookkeeping to the next visible entry. Recovery
+      // can also deliberately retain an omitted suffix with no next message.
+      const cut = live.findIndex((e) => e.index >= index);
+      // Pi 1.10 may back up over adjacent metadata. Honor the exact raw
+      // boundary as well as the visible one. Its prepared prefix includes
+      // split-turn messages but no system state or previous compaction.
+      if (tailBehavior === "pi-default" && options?.prepared?.length && cut !== 0) {
+        const selected = select(cut < 0 ? live.length : cut, piFirstKeptEntryId);
+        const prepared = options.prepared;
+        if (
+          selected.ok &&
+          prepared.length === selected.messages.length &&
+          prepared.every((message, i) => message.role === selected.messages[i].role)
+        ) {
+          selected.messages = prepared;
+        }
+        return selected;
       }
-      if (liveCutIdx === 0 && tailBehavior === "pi-default") {
-        // Pi's cut is at first live message.
-        // Pi wants to keep everything, so only compact-all is acceptable (summarizes
-        // everything for a fresh page).  If minimal path would aggressively cut
-        // (multiple user messages), cancel to respect Pi's guidance.
-        let lastUserIdx = liveMessages.length - 1;
-        while (lastUserIdx > 0 && liveMessages[lastUserIdx].message.role !== "user") {
-          lastUserIdx--;
-        }
-        if (lastUserIdx > 0) {
-          // Multiple user messages — minimal would aggressively cut, violating Pi
-          return { ok: false, reason: "too_few_live_messages" };
-        }
-        // Single user message — fall through to minimal path (will compact-all)
-      }
-      // liveCutIdx === -1: piFirstKeptEntryId not found in liveMessages
-      // (e.g., refers to a non-message entry like type:"custom" OM metadata or
-      // type:"compaction"). Resolve to the next message entry after pi's cut point.
-      if (liveCutIdx < 0) {
-        const nextMsgEntry = branchEntries.find(
-          (e: any, i: number) => i > cutInBranch && e.type === "message" && e.message,
-        );
-        if (nextMsgEntry) {
-          const resolvedId: string = nextMsgEntry.id;
-          const resolvedLiveIdx = liveMessages.findIndex((lm) => lm.entry.id === resolvedId);
-          if (
-            resolvedLiveIdx > 0 &&
-            (tailBehavior === "pi-default" || resolvedLiveIdx > minimalCutIdx)
-          ) {
-            return {
-              ok: true,
-              messages: liveMessages.slice(0, resolvedLiveIdx).map((e) => e.message),
-              selectedIds: liveMessages.slice(0, resolvedLiveIdx).map((e) => e.entry.id),
-              firstKeptEntryId: resolvedId,
-              compactAll: false,
-            };
-          }
-          if (resolvedLiveIdx === 0 && tailBehavior === "pi-default") {
-            let lastUserIdx = liveMessages.length - 1;
-            while (lastUserIdx > 0 && liveMessages[lastUserIdx].message.role !== "user") {
-              lastUserIdx--;
-            }
-            if (lastUserIdx > 0) {
-              return { ok: false, reason: "too_few_live_messages" };
-            }
-            // Single user message — fall through to minimal (will compact-all)
-          }
-          // resolvedLiveIdx === -1: resolved message not in liveMessages
-          // (shouldn't happen since liveMessages starts from prior firstKeptEntryId
-          // which should be before or at pi's cut), but fall through if it does.
-        }
-        // No message found after pi's cut point in branch — fall through
+      if (cut < 0 && branchEntries.slice(index).some((entry) => entry.type === "omitted"))
+        return select(live.length, piFirstKeptEntryId);
+      if (cut > 0 && (tailBehavior === "pi-default" || cut > minimal)) return select(cut);
+      if (
+        cut === 0 &&
+        tailBehavior === "pi-default" &&
+        (options?.prepared?.length ||
+          minimal > 0 ||
+          live[0].message.role === "custom" ||
+          live[0].message.role === "branchSummary")
+      ) {
+        return { ok: false, reason: "too_few_live_messages" };
       }
     }
-    // piFirstKeptEntryId not found in branch → fall through to minimal / orphan recovery
   }
-
-  if (liveMessages.length === 0) return { ok: false, reason: "no_live_messages" };
-  if (liveMessages.length <= 2) return { ok: false, reason: "too_few_live_messages" };
-
-  // Summarize all messages, keep only the last user message as context
-  let cutIdx = liveMessages.length - 1;
-  while (cutIdx > 0 && liveMessages[cutIdx].message.role !== "user") {
-    cutIdx--;
-  }
-
-  if (cutIdx <= 0) {
-    // Single user prompt scenario (or no user at all).
-    // Compact EVERYTHING and keep no tail. This handles both:
-    //  - Single user prompt at index 0: compact all, fresh start after summary
-    //  - No user message at all (e.g., long assistant/tool chain): still compact
-    //    to recover from context overflow rather than cancelling and leaving
-    //    the session unrecoverable.
-    // firstKeptEntryId="" is a sentinel: pi-core's buildSessionContext won't match it
-    // (so 0 kept from pre-compaction), and next buildOwnCut triggers orphan recovery.
-    return {
-      ok: true,
-      messages: liveMessages.map((e) => e.message),
-      selectedIds: liveMessages.map((e) => e.entry.id),
-      firstKeptEntryId: "",
-      compactAll: true,
-    };
-  }
-
-  return {
-    ok: true,
-    messages: liveMessages.slice(0, cutIdx).map((e) => e.message),
-    selectedIds: liveMessages.slice(0, cutIdx).map((e) => e.entry.id),
-    firstKeptEntryId: liveMessages[cutIdx].entry.id,
-    compactAll: false,
-  };
+  if (live.length <= 2) return { ok: false, reason: "too_few_live_messages" };
+  // No later user turn: preserve the existing compact-all recovery sentinel.
+  return select(minimal || live.length);
 }
 
 const REASON_MESSAGES: Record<OwnCutCancelReason, string> = {
@@ -441,7 +366,7 @@ function noteYieldToPiSummarizer(omRuntime: Runtime, ctx: ExtensionContext, reas
 
 export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) => {
   pi.on("session_before_compact", (event, ctx) => {
-    const { preparation, branchEntries, customInstructions } = event;
+    const { preparation, customInstructions } = event;
     const isPiVcc = customInstructions === PI_VCC_COMPACT_INSTRUCTION;
 
     // Establish attribution for this attempt before config/context access can
@@ -472,7 +397,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       overrideDefaultCompaction: omRuntime.config.overrideDefaultCompaction,
       manualMode:
         omRuntime.config.compaction === "manual" || omRuntime.config.noAutoCompact === true,
-      branchLength: branchEntries.length,
+      branchLength: event.branchEntries.length,
       hasPreviousSummary: !!preparation.previousSummary,
       model: sessionModelIdentity(ctx.model),
     });
@@ -541,12 +466,22 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       piFirstKeptEntryId: preparation.firstKeptEntryId,
     });
 
+    const branchEntries = effectiveBranch(event.branchEntries);
     const allowIntraTurnCut = event.reason === "overflow";
-    let ownCut = buildOwnCut(
-      branchEntries as any[],
+    let ownCut = cutEffectiveBranch(
+      branchEntries,
       preparation.firstKeptEntryId,
       effectiveTailBehavior,
-      { allowIntraTurnCut },
+      {
+        allowIntraTurnCut,
+        prepared:
+          effectiveTailBehavior === "pi-default"
+            ? [
+                ...(preparation.messagesToSummarize ?? []),
+                ...(preparation.turnPrefixMessages ?? []),
+              ]
+            : undefined,
+      },
     );
     if (!ownCut.ok) {
       const lastComp = [...branchEntries].reverse().find((e: any) => e.type === "compaction");
@@ -637,11 +572,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       !ownCut.compactAll &&
       ownCut.selectedIds.length === 0
     ) {
-      const minimalCut = buildOwnCut(
-        branchEntries as any[],
-        preparation.firstKeptEntryId,
-        "minimal",
-      );
+      const minimalCut = cutEffectiveBranch(branchEntries, preparation.firstKeptEntryId, "minimal");
       if (minimalCut.ok && (minimalCut.compactAll || minimalCut.selectedIds.length > 0)) {
         ownCut = minimalCut;
         trace("before_compact.unobserved_minimal_fallback", {
@@ -665,19 +596,24 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     let pressureBridged = false;
     if (pressureEnabled) {
       const preferredCut = ownCut;
-      const originalSelected = new Set(preferredCut.selectedIds);
+      const originalSelected = new Map(
+        preferredCut.selectedIds.map((id, i) => [id, preferredCut.messages[i]]),
+      );
       const preferredIndex = branchEntries.findIndex(
         (entry) => entry.id === preferredCut.firstKeptEntryId,
       );
       const candidateEntries = (id: string) => {
         const end =
           id === "" ? branchEntries.length : branchEntries.findIndex((entry) => entry.id === id);
-        return branchEntries.filter(
-          (entry, index) =>
-            entry.type === "message" &&
-            (originalSelected.has(entry.id) ||
-              (preferredIndex >= 0 && index >= preferredIndex && index < end)),
-        );
+        return branchEntries.flatMap((entry, index) => {
+          if (
+            !originalSelected.has(entry.id) &&
+            !(preferredIndex >= 0 && index >= preferredIndex && index < end)
+          )
+            return [];
+          const message = originalSelected.get(entry.id) ?? conversationMessage(entry);
+          return message ? [{ id: entry.id, message }] : [];
+        });
       };
       const pressure = selectPressureTail({
         entries: branchEntries,
@@ -692,9 +628,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         keepRecentTokens: preparation.settings?.keepRecentTokens ?? Number.NaN,
         summaryTokens: (id) => {
           const sources = candidateEntries(id);
-          const messages = sources.flatMap((entry) =>
-            entry.type === "message" ? convertToLlm([entry.message]) : [],
-          );
+          const messages = sources.flatMap((entry) => summaryMessages(entry.message));
           const summary = compile({
             messages,
             previousSummary: preparation.previousSummary,
@@ -754,7 +688,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         const selected = candidateEntries(pressure.firstKeptEntryId);
         ownCut = {
           ok: true,
-          messages: selected.flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+          messages: selected.map((entry) => entry.message),
           selectedIds: selected.map((entry) => entry.id),
           firstKeptEntryId: pressure.firstKeptEntryId,
           compactAll: false,
@@ -811,9 +745,13 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     // elementwise (drops/replaces per message, order preserved), so align by
     // converting singletons — never by position.
     let globalIndexById: Map<string, number> | undefined;
+    let allEntries: Entry[] = [];
     try {
-      const all = (ctx as any)?.sessionManager?.getEntries?.();
-      if (Array.isArray(all)) globalIndexById = buildGlobalIndexById(all);
+      const all = ctx.sessionManager?.getEntries?.();
+      if (Array.isArray(all)) {
+        allEntries = all;
+        globalIndexById = buildGlobalIndexById(all, ctx.sessionManager.getHeader?.());
+      }
     } catch {
       globalIndexById = undefined;
     }
@@ -829,7 +767,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     for (let i = 0; i < agentMessages.length; i++) {
       let converted: any[];
       try {
-        converted = convertToLlm([agentMessages[i]]);
+        converted = summaryMessages(agentMessages[i]);
       } catch {
         continue;
       }
@@ -990,13 +928,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
           })(),
     });
 
-    let allEntries: any[] = [];
-    try {
-      const entries = ctx.sessionManager?.getEntries?.();
-      if (Array.isArray(entries)) allEntries = entries;
-    } catch {
-      // Omitted outputs remain generically recallable when an index is unproven.
-    }
     const retainedToolOutputProjection =
       effectiveTailBehavior === "unobserved" || pressureBridged
         ? undefined
@@ -1004,6 +935,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
             keptEntries,
             allEntries,
             omRuntime.config.retainedToolOutputMaxTokens,
+            globalIndexById ?? new Map(),
           );
     trace("before_compact.tool_output_budget", {
       retainedTokens: retainedToolOutputProjection?.retainedTokens,
@@ -1251,7 +1183,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       const candidateMessages = projectAppendOnlyContext(
         [{ role: "compactionSummary", summary: fallbackSummary, tokensBefore: 0, timestamp: 0 }],
         [
-          ...branchEntries,
+          ...event.branchEntries,
           {
             id: candidateId,
             type: "compaction",

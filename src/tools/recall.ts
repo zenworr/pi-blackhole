@@ -65,11 +65,12 @@ export const clipExpandedEntry = (e: RenderedEntry, alloc: number): RenderedEntr
 /**
  * Merge expanded (full-content) entries into search results.
  * Overlapping entries get their summary replaced with full content.
- * Non-overlapping expanded entries are appended. Results are sorted by index.
+ * Non-overlapping expanded entries are appended. Preserve transcript order.
  */
 export function mergeExpandedIntoSearchResults(
   searchResults: SearchHit[],
   expandedEntries: RenderedEntry[],
+  transcript?: RenderedEntry[],
 ): SearchHit[] {
   if (expandedEntries.length === 0) return searchResults;
 
@@ -88,8 +89,9 @@ export function mergeExpandedIntoSearchResults(
     }
   }
 
-  // Maintain natural order by index
-  merged.sort((a, b) => a.index - b.index);
+  // Fork-local numbers identify messages but are not chronological offsets.
+  const order = transcript && new Map(transcript.map((entry, i) => [entry.index, i]));
+  merged.sort((a, b) => (order?.get(a.index) ?? a.index) - (order?.get(b.index) ?? b.index));
   return merged;
 }
 
@@ -221,7 +223,7 @@ async function vccRecall(
     // Track expand-only entries that don't match the query so the header can distinguish them
     const existingIndices = new Set(allResults.map((r) => r.index));
     appendedExpandCount = expandedFullEntries.filter((fe) => !existingIndices.has(fe.index)).length;
-    allResults = mergeExpandedIntoSearchResults(allResults, expandedFullEntries);
+    allResults = mergeExpandedIntoSearchResults(allResults, expandedFullEntries, msgs);
   }
 
   if (params.query?.trim()) {

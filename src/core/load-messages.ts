@@ -1,7 +1,13 @@
 import { statSync } from "fs";
 import type { Message } from "@earendil-works/pi-ai";
 import { renderMessage, type RenderedEntry } from "./render-entries";
-import { isCountedMessageEntry } from "./global-indices.js";
+import {
+  ForkOrigin,
+  forkIndices,
+  isCountedMessageEntry,
+  messageIdentity,
+  type MessageKey,
+} from "./global-indices.js";
 import { scanSessionEntries } from "./session-lines.js";
 
 export interface LoadedMessages {
@@ -88,7 +94,7 @@ function cacheKey(
   allowedEntryIds: Set<string> | undefined,
 ): string {
   let hash = `${sessionFile}::${full}`;
-  if (allowedEntryIds && allowedEntryIds.size > 0) {
+  if (allowedEntryIds) {
     // Include the full set as sorted JSON for collision-free caching
     hash += `::${JSON.stringify([...allowedEntryIds].sort())}`;
   }
@@ -193,11 +199,18 @@ export const loadAllMessages = (
   const entryIds: string[] = [];
 
   let messageIndex = 0;
+  let origin: ForkOrigin | undefined;
+  const forkKeys: MessageKey[] = [];
+  let first = true;
   // Streamed per upstream pi-vcc #26: never materialize the whole session
   // file as one string (V8 limit). Counting rule shared with
   // src/core/global-indices.ts — both index spaces must agree by construction.
   const scan = scanSessionEntries(sessionFile, (e) => {
+    if (first && e?.type === "session" && e.parentSession) origin = new ForkOrigin(e);
+    first = false;
+    origin?.observe(e);
     if (!isCountedMessageEntry(e)) return;
+    if (origin?.parent) forkKeys.push(messageIdentity(e));
 
     const allowed = !allowedEntryIds || allowedEntryIds.has(e.id);
     if (allowed) {
@@ -218,6 +231,19 @@ export const loadAllMessages = (
     console.warn(`blackhole: ${scan.parseErrors} malformed JSONL line(s) in ${sessionFile}`);
   }
 
+  if (origin?.parent) {
+    const indices = forkIndices(forkKeys, origin.parent);
+    for (let i = rendered.length - 1; i >= 0; i--) {
+      const index = indices[rendered[i].index];
+      if (index === undefined) {
+        rendered.splice(i, 1);
+        rawMessages.splice(i, 1);
+        entryIds.splice(i, 1);
+      } else {
+        rendered[i].index = index;
+      }
+    }
+  }
   const result: LoadedMessages = { rendered, rawMessages, entryIds };
   setCache(sessionFile, full, allowedEntryIds, result);
   return result;

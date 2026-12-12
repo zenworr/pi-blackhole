@@ -27,6 +27,12 @@ export interface SessionEntryLike {
   details?: unknown;
 }
 
+function isConversationEntry(entry: SessionEntryLike): boolean {
+  return (
+    entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary"
+  );
+}
+
 export interface ActiveSegment {
   entry: SessionEntryLike;
   details: PiVccCompactionDetailsV2;
@@ -165,9 +171,9 @@ export function projectChainTokens(
     kept === undefined ||
     last < first ||
     kept <= last ||
-    entries[first]?.type !== "message" ||
-    entries[last]?.type !== "message" ||
-    entries.slice(first, last + 1).filter((entry) => entry.type === "message").length !==
+    !isConversationEntry(entries[first]) ||
+    !isConversationEntry(entries[last]) ||
+    entries.slice(first, last + 1).filter(isConversationEntry).length !==
       coverage.sourceMessageCount
   ) {
     return unknown("missing-current-coverage");
@@ -379,7 +385,7 @@ export function coverageForMessages(
   // Duplicates would silently shrink the matched window — fail closed.
   if (wanted.size !== selectedIds.length) return undefined;
   const covered = branchEntries.filter(
-    (entry) => entry.type === "message" && entry.id && wanted.has(entry.id),
+    (entry) => isConversationEntry(entry) && entry.id && wanted.has(entry.id),
   );
   if (covered.length !== wanted.size) return undefined;
   const first = covered[0]?.id;

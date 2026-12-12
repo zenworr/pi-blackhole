@@ -2770,6 +2770,56 @@ describe("reflector annotation settings snapshot", () => {
   });
 });
 
+test("observer cannot publish obsolete content edited during the model request", async () => {
+  const fixture = makePipelineFixture({ observeAfterTokens: 1, entries: [smallSource("u")] });
+  agents.runObserver.mockImplementationOnce(async () => {
+    const edit = {
+      ...smallSource("del"),
+      type: "context_edit",
+      message: undefined,
+      targetId: "u",
+      replacement: null,
+    };
+    fixture.entries.push(edit);
+    return {
+      observations: [observation("aaaaaaaaaaaa", { sourceEntryIds: ["u"] })],
+      coverageComplete: true,
+    };
+  });
+  await fixture.run();
+  expect(fixture.entries.map((entry) => entry.id)).toEqual(["u", "del"]);
+});
+
+test("observer projects latest edits before budgeting and addressing its source chunk", async () => {
+  const edit = (id: string, targetId: string, replacement: null | { content: string }) => ({
+    ...rawMessage(id, ""),
+    type: "context_edit",
+    message: undefined,
+    targetId,
+    replacement,
+  });
+  const fixture = makePipelineFixture({
+    observeAfterTokens: 1,
+    entries: [
+      rawMessage("system", "", { message: { role: "system", content: "NOT_A_TOOL_RESULT" } }),
+      rawMessage("u", "OUTDATED"),
+      smallSource("failed"),
+      customMessage("injection", "NO_FEEDBACK"),
+      branchSummary("branch", "ON_BRANCH"),
+      edit("first", "u", null),
+      edit("remove", "failed", null),
+      edit("final", "u", { content: "NEW_RULE" }),
+    ],
+  });
+  await fixture.run();
+  expect(observerChunkArg()).toMatchObject({
+    allowedSourceEntryIds: ["u", "branch"],
+    chunk: expect.stringMatching(
+      /^(?!.*(?:OUTDATED|NO_FEEDBACK|SMALL-failed)).*NEW_RULE.*ON_BRANCH/s,
+    ),
+  });
+});
+
 describe("unobserved original-history continuity", () => {
   test.each([false, true])(
     "no coverage replays original backlog across repeated compactions (stale cursor %s)",

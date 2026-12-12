@@ -146,7 +146,11 @@ function captureFullSystem(config: PermutationConfig) {
   if (!beforeCompactHandler) throw new Error("session_before_compact handler was not registered");
 
   return {
-    fireAgentEnd: (branch: any[], errorMessage?: string) => {
+    fireAgentEnd: (
+      branch: any[],
+      errorMessage?: string,
+      outcome?: { stopReason: string; usage: { output: number } },
+    ) => {
       ctx.sessionManager.getBranch = vi.fn(() => branch);
       triggerHandler!(
         {
@@ -160,7 +164,7 @@ function captureFullSystem(config: PermutationConfig) {
                   stopReason: "error",
                   errorMessage,
                 }
-              : { role: "assistant", content: "done", stopReason: "end_turn" },
+              : { role: "assistant", content: "done", stopReason: "end_turn", ...outcome },
           ],
         },
         ctx,
@@ -512,6 +516,41 @@ describe("Auto-compact trigger: retryable error guard", () => {
     expect(system.ctx.compact).not.toHaveBeenCalled();
     expect(system.runtime.compactInFlight).toBe(false);
   });
+
+  it("leaves an overflow attempt for Pi to omit before recovery compaction", async () => {
+    const system = captureFullSystem({
+      noAutoCompact: false,
+      passive: false,
+      memory: true,
+      overrideDefaultCompaction: true,
+    });
+    system.fireAgentEnd(
+      dueBranch,
+      "This model's maximum context length is 128000 tokens. However, your messages resulted in 150000 tokens.",
+    );
+    await system.flushAll();
+    expect(system.ctx.compact).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["aborted", 0, 1],
+    ["length", 1024, 1],
+    ["length", 800, 0],
+  ] as const)(
+    "checks the threshold after %s with %i output tokens unless Pi can retry",
+    async (stopReason, output, calls) => {
+      const system = captureFullSystem({
+        noAutoCompact: false,
+        passive: false,
+        memory: true,
+        overrideDefaultCompaction: true,
+      });
+      Object.assign(system.ctx, { model: { maxTokens: 1024 } });
+      system.fireAgentEnd(dueBranch, undefined, { stopReason, usage: { output } });
+      await system.flushAll();
+      expect(system.ctx.compact).toHaveBeenCalledTimes(calls);
+    },
+  );
 
   it("does not suppress compaction on non-retryable errors", async () => {
     const system = captureFullSystem({
